@@ -364,7 +364,16 @@ th[data-sort]:focus-visible { outline-offset: -2px }
 .sm-onpip { position: absolute; right: 1px; bottom: 1px; width: 11px; height: 11px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 2px var(--surface) }
 .sm-miss { border: 1px dashed var(--warn); border-radius: var(--r); padding: 10px 12px; display: grid; gap: 6px } .sm-miss h3 { margin: 0; font-size: .95rem }
 /* Supermanager › vista Pista: como el once de supermanager.acb.com (foto, escudo, apellido, puntos; color de la franja según la posición) */
-.sm-split { display: grid; gap: 14px; align-items: start } @media (min-width: 1100px) { .sm-split { grid-template-columns: minmax(340px, 470px) minmax(0, 1fr) } }
+:root[data-area="sm"] div.wrap { max-width: 1680px }
+.sm-split { display: grid; gap: 14px; align-items: start } @media (min-width: 1000px) { .sm-split { grid-template-columns: clamp(270px, 30%, 430px) minmax(0, 1fr) } }
+/* Tabla de la jornada compacta: nombre y partido en dos líneas, para que quepa entera junto a la pista */
+.sm-stats th, .sm-stats td { padding: 4px 6px } .sm-stats th { letter-spacing: .02em }
+.sm-stats td.smn { white-space: normal; min-width: 110px; line-height: 1.25 } .sm-stats td.smg { line-height: 1.25 }
+.sm-sub { display: block; font-size: .72rem; white-space: nowrap }
+/* Con Broker hay más columnas: tabla compacta a cualquier ancho */
+@media (min-width: 1000px) { .sm-split.is-bk { grid-template-columns: clamp(240px, 24%, 400px) minmax(0, 1fr) } } .sm-stats.is-bk td.smn { min-width: 92px }
+.sm-stats.is-bk table { font-size: .76rem } .sm-stats.is-bk td.n { font-size: .74rem } .sm-stats.is-bk th, .sm-stats.is-bk td { padding: 4px 4px } .sm-stats.is-bk th { font-size: .66rem; letter-spacing: 0 }
+@media (min-width: 1000px) and (max-width: 1279px) { .sm-split { grid-template-columns: clamp(240px, 26%, 430px) minmax(0, 1fr) } .sm-stats table { font-size: .76rem } .sm-stats td.n { font-size: .74rem } .sm-stats th, .sm-stats td { padding: 4px 4px } .sm-stats th { font-size: .66rem; letter-spacing: 0 } }
 .sm-stats { min-width: 0 }
 .sm-court { position: relative; display: grid; gap: 14px; align-content: space-evenly; min-height: 420px; padding: 16px 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); overflow: hidden }
 .sm-lines { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--line); pointer-events: none }
@@ -3236,6 +3245,14 @@ function smStateTxt(r) {
   const h = r.st === 'LIVE' && smData(r.m.id) ? smData(r.m.id).hdr : null;
   return (r.st === 'LIVE' ? (h && h.period ? qLabel(h.period) + ' ' + (h.clock || '') : 'En juego') : 'Final') + ' ' + r.sc + ' ' + vs;
 }
+// El estado del partido en dos partes: «1C 3:02 17–10» y «vs MOB»
+function smStateParts(r) {
+  if (r.st === 'NONE') return ['Sin partido', ''];
+  const vs = r.m ? (r.home ? 'vs ' : '@ ') + r.riv : '';
+  if (r.st === 'SCH') return [fmtWhen(r.m.when), vs];
+  const h = r.st === 'LIVE' && smData(r.m.id) ? smData(r.m.id).hdr : null;
+  return [(r.st === 'LIVE' ? (h && h.period ? qLabel(h.period) + ' ' + (h.clock || '') : 'En juego') : 'Final') + ' ' + r.sc, vs];
+}
 function smTile(r) {
   const ti = smTeamsInfo()[r.tid] || {}, x = r.row, played = x && x[2] > 0;
   const bk = smBk() && r.bk, bkPlayed = bk && (r.played || r.bk.past) && r.bk.np != null;
@@ -3264,17 +3281,18 @@ function smStatTable(J) {
       box: { pts: z(x[3]), fg2m: z(x[10]), fg2a: z(x[11]), fg3m: z(x[12]), fg3a: z(x[13]), ftm: z(x[14]), fta: z(x[15]), orb: z(x[16]), drb: z(x[17]), ast: z(x[5]), stl: z(x[6]), tov: z(x[8]), blk: z(x[7]), pf: z(x[9]), fd: z(x[18]) } }; });
   const tot = { name: 'Total', abbr: '', foot: true, sm: J.sum, bd: J.bn ? J.bsum : null, min: 0, pir: 0, pm: null, box: {} };
   rows.forEach(r => { tot.min += r.min || 0; tot.pir += r.pir || 0; Object.keys(r.box).forEach(k => { if (r.box[k] != null) tot.box[k] = (tot.box[k] || 0) + r.box[k]; }); });
-  const cols = [{ k: 'name', label: 'Jugador', v: r => r.name, f: r => r.foot ? '<b>Total</b>' : `${esc(r.name)} <span class="faint">${esc(r.abbr)}</span>` },
+  const cols = [{ k: 'name', label: 'Jugador', cls: 'smn', v: r => r.name, f: r => r.foot ? '<b>Total</b>' : `${esc(r.name)}<span class="faint sm-sub">${esc(r.abbr)}</span>` },
     { k: 'sm', label: 'SM', title: 'Puntos Supermanager (valoración, +20 % si gana su equipo)', num: true, v: r => r.sm, f: r => r.sm == null ? '<span class="faint">–</span>' : `<b>${smFmt(r.sm)}</b>` },
-    ...(smBk() ? [{ k: 'bp', label: 'Precio', title: 'Precio antes de la jornada', num: true, v: r => r.bk && r.bk.P, f: r => r.foot ? '' : smK(r.bk && r.bk.P) },
-      { k: 'bn', label: 'Nuevo', title: 'Precio nuevo con los puntos SM de esta jornada (si ha jugado)', num: true, v: r => r.bk && r.bk.np, f: r => r.foot ? '' : r.bk && (r.r.played || r.bk.past) && r.bk.np != null ? smK(r.bk.np) : '<span class="faint">–</span>' },
-      { k: 'bd', label: 'Var.', title: 'Variación del precio en la jornada (BrokerBasket)', num: true, v: r => r.foot ? r.bd : r.bk && r.bk.d, f: r => { const v = r.foot ? r.bd : r.bk && (r.r.played || r.bk.past) ? r.bk.d : null; return v == null ? '<span class="faint">–</span>' : `<b class="${v > 0 ? 'pos' : v < 0 ? 'neg' : ''}">${smK(v, true)}</b>`; } },
-      { k: 'bu', label: 'Sube máx', title: 'Puntos SM con los que sube el máximo (15 %)', num: true, v: r => r.bk && r.bk.up, f: r => r.foot || !r.bk || r.bk.past ? '' : smFmt(Math.max(0, r.bk.up)) },
-      { k: 'be', label: 'Igual', title: 'Puntos SM con los que su precio se queda igual', num: true, v: r => r.bk && r.bk.eq, f: r => r.foot || !r.bk || r.bk.past ? '' : smFmt(r.bk.eq) },
-      { k: 'bb', label: 'Baja máx', title: 'Con estos puntos SM o menos baja el máximo (15 %)', num: true, v: r => r.bk && r.bk.dn, f: r => r.foot || !r.bk || r.bk.past ? '' : smFmt(r.bk.dn) }] : []),
-    S.smGame && { k: 'game', label: 'Partido', v: r => r.r ? ['LIVE', 'FIN', 'SCH', 'NONE'].indexOf(r.r.st) : 9, f: r => r.foot ? '' : `<span class="${r.r.st === 'LIVE' ? 'sm-live' : 'faint'}" style="white-space:nowrap">${r.r.st === 'LIVE' ? '● ' : ''}${esc(smStateTxt(r.r))}</span>` },
+    ...(smBk() ? [{ k: 'bp', label: 'Precio €', cls: 'smg', title: 'En euros. Precio antes de la jornada y, debajo, el nuevo con los puntos SM de esta jornada (si ha jugado)', num: true, v: r => r.bk && r.bk.P,
+        f: r => r.foot || !r.bk ? '' : `${smN(r.bk.P)}${(r.r.played || r.bk.past) && r.bk.np != null ? `<span class="faint sm-sub">→ ${smN(r.bk.np)}</span>` : ''}` },
+      { k: 'bd', label: 'Var. €', title: 'En euros. Variación del precio en la jornada (BrokerBasket)', num: true, v: r => r.foot ? r.bd : r.bk && r.bk.d, f: r => { const v = r.foot ? r.bd : r.bk && (r.r.played || r.bk.past) ? r.bk.d : null; return v == null ? '<span class="faint">–</span>' : `<b class="${v > 0 ? 'pos' : v < 0 ? 'neg' : ''}">${smN(v, true)}</b>`; } },
+      { k: 'bu', label: 'Umbral SM', cls: 'smg', title: 'Puntos SM con los que sube el máximo (15 %), con los que se queda igual y con los que (o menos) baja el máximo', num: true, v: r => r.bk && r.bk.up,
+        t: r => r.foot || !r.bk || r.bk.past ? '' : smFmt(Math.max(0, r.bk.up)) + ' / ' + smFmt(r.bk.eq) + ' / ' + smFmt(r.bk.dn),
+        f: r => r.foot || !r.bk || r.bk.past ? '' : `<span class="pos">▲${smFmt(Math.max(0, r.bk.up))}</span> =${smFmt(r.bk.eq)}<span class="sm-sub neg">▼${smFmt(r.bk.dn)}</span>` }] : []),
+    S.smGame && { k: 'game', label: 'Partido', cls: 'smg', v: r => r.r ? ['LIVE', 'FIN', 'SCH', 'NONE'].indexOf(r.r.st) : 9, t: r => r.foot ? '' : smStateTxt(r.r), f: r => { if (r.foot) return ''; const [a, b] = smStateParts(r.r);
+      return `<span class="${r.r.st === 'LIVE' ? 'sm-live' : 'faint'}" style="white-space:nowrap">${r.r.st === 'LIVE' ? '● ' : ''}${esc(a)}</span>${b ? `<span class="faint sm-sub">${esc(b)}</span>` : ''}`; } },
     ...playerCols('basic', null).slice(1).map(c => Object.assign({}, c, { f: r => r.min == null && !r.foot ? '<span class="faint">–</span>' : c.f(r) }))].filter(Boolean);
-  return `<div class="sm-stats">${tbl('smjor' + (smBk() ? 'b' : ''), cols, rows, { sort: smBk() ? { k: 'bd', d: -1 } : { k: 'sm', d: -1 }, footRow: tot, cap: 'Estadística de la jornada' })}${J.rows.some(r => r.row && r.row.length < 11) ? '<p class="note">Algunos partidos se guardaron antes con menos estadística (–): se completan al volver a abrir su jornada.</p>' : ''}</div>`;
+  return `<div class="sm-stats${smBk() ? ' is-bk' : ''}">${tbl('smjor' + (smBk() ? 'b' : ''), cols, rows, { sort: smBk() ? { k: 'bd', d: -1 } : { k: 'sm', d: -1 }, footRow: tot, cap: 'Estadística de la jornada' })}${J.rows.some(r => r.row && r.row.length < 11) ? '<p class="note">Algunos partidos se guardaron antes con menos estadística (–): se completan al volver a abrir su jornada.</p>' : ''}</div>`;
 }
 function smPoolList(t, rn) {
   const pl = smPool(), q = smNorm(S.smQ), tf = S.smT || '', roster = smRoster(t, rn), full = roster.length >= SM_MAX, avg = smAverages();
@@ -3322,7 +3340,7 @@ function vSMJornada(cfg, t, rn) {
   const layBtns = `<div class="filters" role="group" aria-label="Vista"><span class="lbl">Vista</span><button class="chipbtn" data-smlayout="pista" aria-pressed="${lay === 'pista'}">Pista + estadística</button><button class="chipbtn" data-smlayout="tarjetas" aria-pressed="${lay === 'tarjetas'}">Tarjetas</button>${lay === 'pista' ? `<span class="lbl" style="margin-left:10px">Columna «Partido»</span><button class="chipbtn" data-smgame="1" aria-pressed="${!!S.smGame}" title="Muestra u oculta la columna «Partido» de la tabla">${S.smGame ? 'Visible' : 'Oculta'}</button>` : ''}</div>`;
   if (lay === 'pista') return head + `<section class="panel"><div class="row" style="justify-content:space-between;margin-bottom:10px">${layBtns}
       ${J.rows.length < SM_MAX ? `<button class="lnk" data-smview="plantilla">${SM_MAX - J.rows.length === 1 ? 'Falta 1 jugador' : 'Faltan ' + (SM_MAX - J.rows.length) + ' jugadores'}${t.link && (t.miss || []).length ? ' por enlazar' : ''}</button>` : ''}</div>
-    <div class="sm-split">${smCourt(J.rows)}${smStatTable(J)}</div>
+    <div class="sm-split${smBk() ? ' is-bk' : ''}">${smCourt(J.rows)}${smStatTable(J)}</div>
     </section>`;
   return head + `<section class="panel"><div class="row" style="justify-content:space-between;margin-bottom:10px">${layBtns}<div class="filters" role="group" aria-label="Orden"><span class="lbl">Orden</span><button class="chipbtn" data-smsort="pts" aria-pressed="${order === 'pts'}">Puntos</button><button class="chipbtn" data-smsort="partido" aria-pressed="${order === 'partido'}">Partido</button></div>
       ${J.rows.length < SM_MAX ? `<button class="lnk" data-smview="plantilla">${SM_MAX - J.rows.length === 1 ? 'Falta 1 jugador' : 'Faltan ' + (SM_MAX - J.rows.length) + ' jugadores'}${t.link && (t.miss || []).length ? ' por enlazar' : ''}</button>` : ''}</div>
@@ -3544,6 +3562,7 @@ function render(silent) {
   const ae = document.activeElement;
   if (silent && ae && view.contains(ae) && /INPUT|SELECT|TEXTAREA/.test(ae.tagName) && !ae.disabled) { S.pendingRender = true; return; }
   S.pendingRender = false; S.dirty = false;
+  document.documentElement.dataset.area = S.mode; // el SM usa más ancho en pantallas grandes
   if (S.raf) { cancelAnimationFrame(S.raf); S.raf = 0; }
   // Se conserva el desplazamiento lateral de la barra de pestañas y, si la vista es la misma, el de cada tabla
   const vkey = S.mode + '|' + (S.mode === 'match' ? S.tab : S.stab);

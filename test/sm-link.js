@@ -152,7 +152,9 @@ const login = async pass => { d.querySelector('#in-smuser').value = 'erik'; d.qu
   console.log('broker:', tH.querySelector('.sm-tpts').textContent, '|', heroB.slice(0, 120), '|', trB && [...trB.children].slice(0, 9).map(c => c.textContent.trim()).join(' | '));
   // Hilliard: 2 partidos antes (30 + 30 SM), 30 SM en la J3, precio 1.450.000 → 50.000 × 90 / 3 = 1.500.000 (+50.000)
   check(tH.querySelector('.sm-tpts').textContent === '+50.000' && tH.querySelector('.sm-tbar').classList.contains('is-good'), 'SM: broker de Hilliard en la jornada (+50.000, cifra completa)');
-  check(thB.includes('Precio') && thB.includes('Sube máx') && trB && ['1.450.000 €', '1.500.000 €', '+50.000 €', '40', '27', '14'].every(v => [...trB.children].some(c => c.textContent.trim() === v)), 'SM: tabla del broker (precio, nuevo, y puntos para subir, igual y bajar)');
+  // Tabla compacta: precio y nuevo en la misma celda (en €, sin el símbolo), variación y umbrales ▲ sube máx · = igual · ▼ baja máx
+  const cellsB = trB ? [...trB.children].map(c => c.textContent.replace(/\s+/g, ' ').trim()) : [];
+  check(thB.includes('Precio €') && thB.includes('Umbral SM') && ['1.450.000→ 1.500.000', '+50.000', '▲40 =27▼14'].every(v => cellsB.includes(v)), 'SM: tabla del broker (precio, nuevo, y puntos para subir, igual y bajar) · ' + cellsB.slice(0, 6).join(' | '));
   check(/broker de la jornada/.test(heroB) && /caja 250\.000 €/.test(heroB) && !/\d k\b|\d M\b/.test(heroB), 'SM: la cabecera debe dar el broker de la jornada y el valor con la caja, en cifras completas');
   // Temporada en broker: gráficas con el historial de precios
   d.querySelector('#view [data-smview="temporada"]').click();
