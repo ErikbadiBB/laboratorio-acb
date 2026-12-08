@@ -831,7 +831,7 @@ function dlyView(link, res) {
   const fin = DLY.finAt != null && DLY.finAt <= cut && plays.length === res.raw.plays.length;
   DLY.shown = plays.length + '|' + fin;
   if (fin) return res;
-  const sig = 'dly|' + DLY.shown + '|' + dlySec(link.comp);
+  const sig = 'dly|' + DLY.shown + '|' + dlySec(link.comp) + '|' + res.raw.plays.length; // también cambia con lo recibido (Jugadas › en espera)
   return Object.assign({}, res, { raw: Object.assign({}, res.raw, { plays, matchFinished: false }), header: { status: 'STARTED' }, sig, dsig: sig, delayed: true });
 }
 // Cada segundo se mira si ya toca enseñar alguna jugada más
@@ -872,7 +872,7 @@ function delayPanel(g) {
     <p class="note" style="margin:0 0 10px">La emisión llega con retraso. Con un retraso puesto, cada jugada (estadística, marcador y avisos) aparece aquí esos segundos después de recibirla, como si el partido fuese en ese momento.</p>
     <div class="grid2"><div class="stack" style="gap:8px">
       ${delayControls(comp)}
-      <p class="note" style="margin:0">Si aquí ves una jugada antes que en la tele, súbelo; si la tele va por delante, bájalo.${DLY.live ? '' : ' Este partido ya estaba terminado al abrirlo: el retraso solo se aplica a partidos en directo.'}</p></div>
+      <p class="note" style="margin:0">Si aquí ves una jugada antes que en la tele, súbelo; si la tele va por delante, bájalo. También puedes pulsar «📺 La veo» en la pestaña Jugadas.${DLY.live ? '' : ' Este partido ya estaba terminado al abrirlo: el retraso solo se aplica a partidos en directo.'}</p></div>
     <div class="stack" style="gap:8px"><h3 style="margin:0">Medirlo con una canasta</h3>
       ${ref ? `<p style="margin:0">Última canasta recibida: <b>${esc(ref.abbr)} · ${esc(short(ref.name) || 'canasta')}</b>, ${qLabel(ref.e.q)} ${ref.e.clock}, marcador <b class="n">${ref.e.sh}–${ref.e.sa}</b>.</p>
         <p class="note" style="margin:0">Cuando la veas en la tele (marcador ${ref.e.sh}–${ref.e.sa}), pulsa:</p>
@@ -2094,15 +2094,22 @@ function vJugadas(g) {
   const ctl = `<div class="filters"><span class="lbl">Equipo</span>${[['all', 'Ambos'], ['0', g.teams[0].abbr], ['1', g.teams[1].abbr]].map(([k, l]) => `<button class="chipbtn" data-pside="${k}" aria-pressed="${S.pbpSide === k}">${esc(l)}</button>`).join('')}</div>
     <div class="filters"><span class="lbl">Tipo</span>${Object.entries(kinds).map(([k, l]) => `<button class="chipbtn" data-pkind="${k}" aria-pressed="${S.pbpKind === k}">${l}</button>`).join('')}</div>`;
   const max = S.pbpMax || 200;
+  // Retraso de la tele: «📺 La veo» en cada jugada fija el retraso (ahora − cuándo llegó). Las que el retraso aún no
+  // enseña se pueden desplegar para sincronizar cuando la tele va por detrás de lo puesto.
+  const sync = !S.sample && DLY.live && DLY.key === g.comp + '-' + S.matchId && !(g.finished && !g.delayed);
+  const tvBtn = e => { const t = DLY.seen.get(e.order); return t != null && isFinite(t) ? `<button class="lnk" data-dlysync="${e.order}" title="Pulsa cuando veas esta jugada en la tele: el retraso pasa a ser el tiempo desde que llegó (hace ${Math.round((Date.now() - t) / 1000)} s)">📺 La veo</button>` : ''; };
+  let pend = [];
+  if (sync && g.delayed && DLY.res) { const vis = new Set(g.events.map(e => e.order)); pend = A.parseGame(DLY.res.raw, { id: S.matchId }).events.filter(e => !vis.has(e.order) && e.type !== 600 && e.type !== 599); }
+  const pendRows = S.pbpPend ? pend.slice().reverse().map(e => { const t = DLY.seen.get(e.order); return `<tr class="faint"><td class="n">${qLabel(e.q)} ${e.clock}</td><td>${teamEv(e) ? tm(g, e.side) : ''}</td><td>${e.pid && g.players.get(e.pid) ? esc(g.players.get(e.pid).name) : ''}</td><td>${esc(A.label(e))}</td><td class="n">${e.sh}-${e.sa}</td><td>Aún no se ve · llegó hace ${Math.round((Date.now() - t) / 1000)} s</td><td>${tvBtn(e)}</td></tr>`; }).join('') : '';
   const rows = ev.slice(-max).reverse();
   const endTxt = { canasta: 'canasta', tl: 'tiros libres', perdida: 'pérdida', rebote: 'rebote rival', fin_periodo: 'fin de periodo', cambio: 'otras' };
   const body = rows.map(e => {
     const team = teamEv(e) ? tm(g, e.side) : '';
     const pe = e.possEnd != null ? g.poss[e.possEnd] : null;
     const scored = e.d[0] || e.d[1];
-    return `<tr><td class="n">${qLabel(e.q)} ${e.clock}</td><td>${team}</td><td>${e.pid ? esc(g.players.get(e.pid).name) : (e.type === 101 || e.type === 104 ? '<span class="faint">Equipo</span>' : '')}</td><td>${esc(A.label(e))}</td><td class="n">${scored ? '<b>' + e.sh + '-' + e.sa + '</b>' : '<span class="faint">' + e.sh + '-' + e.sa + '</span>'}</td><td class="faint">${pe ? `Fin posesión ${esc(g.teams[pe.side].abbr)} · ${endTxt[pe.end]} · ${pe.pts} pts` : ''}</td></tr>`;
+    return `<tr><td class="n">${qLabel(e.q)} ${e.clock}</td><td>${team}</td><td>${e.pid ? esc(g.players.get(e.pid).name) : (e.type === 101 || e.type === 104 ? '<span class="faint">Equipo</span>' : '')}</td><td>${esc(A.label(e))}</td><td class="n">${scored ? '<b>' + e.sh + '-' + e.sa + '</b>' : '<span class="faint">' + e.sh + '-' + e.sa + '</span>'}</td><td class="faint">${pe ? `Fin posesión ${esc(g.teams[pe.side].abbr)} · ${endTxt[pe.end]} · ${pe.pts} pts` : ''}</td>${sync ? `<td>${tvBtn(e)}</td>` : ''}</tr>`;
   }).join('');
-  return `<section class="panel stack" style="gap:8px">${ctl}</section><section class="panel"><div class="sec-h"><h2>Jugada a jugada</h2><span class="note">${ev.length} acciones, de la más reciente a la más antigua</span></div><div class="scroll"><table><thead><tr><th>Tiempo</th><th>Eq.</th><th>Jugador</th><th>Acción</th><th class="n">Marcador</th><th>Posesión</th></tr></thead><tbody>${body}</tbody></table></div>${ev.length > max ? `<div class="row" style="justify-content:center;margin-top:10px"><button class="btn ghost" data-pmore="1">Mostrar ${Math.min(400, ev.length - max)} más (quedan ${ev.length - max})</button></div>` : ''}</section>`;
+  return `<section class="panel stack" style="gap:8px">${ctl}</section><section class="panel"><div class="sec-h"><h2>Jugada a jugada</h2><span class="note">${ev.length} acciones, de la más reciente a la más antigua</span></div>${sync ? `<p class="note" style="margin:0 0 8px">📺 Para ir a la par que la tele: pulsa «La veo» en la jugada que acabas de ver en la emisión y el retraso se ajusta solo (vale también para el Supermanager en la Liga Endesa).${pend.length ? ` <button class="lnk" data-pbppend="1">${S.pbpPend ? 'Ocultar' : 'Mostrar'} ${pend.length} jugada${pend.length > 1 ? 's' : ''} que el retraso aún no enseña</button> (por si la tele va por delante)` : ''}</p>` : ''}<div class="scroll"><table><thead><tr><th>Tiempo</th><th>Eq.</th><th>Jugador</th><th>Acción</th><th class="n">Marcador</th><th>Posesión</th>${sync ? '<th>Tele</th>' : ''}</tr></thead><tbody>${pendRows}${body}</tbody></table></div>${ev.length > max ? `<div class="row" style="justify-content:center;margin-top:10px"><button class="btn ghost" data-pmore="1">Mostrar ${Math.min(400, ev.length - max)} más (quedan ${ev.length - max})</button></div>` : ''}</section>`;
 }
 
 // ---------- Vista: scouting ----------
@@ -3598,6 +3605,7 @@ document.addEventListener('click', async e => {
   else if (d.pside) { S.pbpSide = d.pside; S.pbpMax = 200; render(); }
   else if (d.pkind) { S.pbpKind = d.pkind; S.pbpMax = 200; render(); }
   else if (d.pmore) { S.pbpMax += 400; render(); }
+  else if (d.pbppend) { S.pbpPend = !S.pbpPend; render(); }
   else if (d.open) { setMode('match'); loadMatch({ comp: S.compet, id: Number(d.open) }); }
   else if (d.skin != null && b.classList.contains('skin-opt')) { applySkin(d.skin); }
   else if (d.smopen) { setMode('sm'); }
@@ -3658,7 +3666,7 @@ document.addEventListener('click', async e => {
   else if (d.smdly) { S.smDlyOpen = !S.smDlyOpen; render(true); }
   else if (d.dlyadd && dlyComp()) setDelay(dlyComp(), dlySec(dlyComp()) + Number(d.dlyadd));
   else if (d.dlyset != null && dlyComp()) setDelay(dlyComp(), Number(d.dlyset));
-  else if (d.dlysync && S.g) { const t = DLY.seen.get(Number(d.dlysync)); if (t != null && isFinite(t)) setDelay(S.g.comp, (Date.now() - t) / 1000); }
+  else if (d.dlysync && S.g) { const t = DLY.seen.get(Number(d.dlysync)); if (t != null && isFinite(t)) { S.pbpPend = false; setDelay(S.g.comp, Math.floor((Date.now() - t) / 1000)); } } // hacia abajo: la jugada marcada sigue a la vista
   else if (d.adefault) { store.set('alerts', alertCfg()); const st = $('#st-alerts'); if (st) st.textContent = 'Guardado: los próximos partidos empezarán con estos avisos.'; }
   else if (d.copy) {
     const txt = tableText(d.copy, '\t');

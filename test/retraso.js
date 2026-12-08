@@ -44,6 +44,22 @@ const sc = k => { const l = fx.rows[k - 1]; return l[3] + '–' + l[4]; };
   await wait(1000); b.click(); await wait(30);
   const D = +w.localStorage.getItem('lab-acb:delay-bcl'); console.log('medido:', D, 's');
   check(D >= 5 && D <= 8, 'retraso: la medida con la canasta no cuadra (' + D + ')');
+  // Jugadas: «📺 La veo» en cada jugada; las que el retraso aún no enseña se pueden desplegar para sincronizar
+  d.querySelector('[data-tab="jugadas"]').click(); await wait(30);
+  const tp = () => d.querySelector('#tabpanel');
+  check(tp().querySelectorAll('[data-dlysync]').length > 0, 'retraso: la pestaña Jugadas no ofrece «La veo»');
+  n += 30; await wait(1500);
+  const pb = tp().querySelector('[data-pbppend]'); console.log('jugadas en espera:', pb && pb.textContent);
+  check(pb, 'retraso: no ofrece ver las jugadas que el retraso aún no enseña');
+  pb.click(); await wait(30);
+  const pr = [...tp().querySelectorAll('tbody tr')].filter(tr => /Aún no se ve/.test(tr.textContent));
+  console.log('filas en espera:', pr.length, '|', pr[0] && pr[0].textContent.replace(/\s+/g, ' ').slice(0, 90));
+  check(pr.length > 0 && pr[0].querySelector('[data-dlysync]'), 'retraso: las jugadas en espera no se pueden marcar');
+  await wait(500); pr[0].querySelector('[data-dlysync]').click(); await wait(50);
+  const D2 = +w.localStorage.getItem('lab-acb:delay-bcl'); console.log('retraso tras «La veo» en Jugadas:', D2, 's');
+  check(D2 >= 1 && D2 <= 3, 'retraso: «La veo» en Jugadas no ajusta el retraso (' + D2 + ')');
+  check(!tp().querySelector('[data-pbppend]') || !/Ocultar/.test(tp().querySelector('[data-pbppend]').textContent), 'retraso: tras sincronizar deben ocultarse las jugadas en espera');
+  const inp2 = d.querySelector('#in-dly'); inp2.value = '5'; inp2.dispatchEvent(new w.Event('change', { bubbles: true })); await wait(30);
   // Quitar el retraso: se ve todo al momento; final del partido
   n = fx.rows.length; await wait(1500);
   console.log('final recibido con retraso:', score(), '|', d.querySelector('.score .st').textContent);
