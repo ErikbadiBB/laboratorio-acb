@@ -152,7 +152,7 @@ button, select, input, textarea { font: inherit; color: inherit }
 .skin-tc { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; font-size: .8rem; color: var(--ink-2); padding: 0 6px; cursor: pointer; white-space: nowrap }
 /* Selector de partido: carrusel + plegado */
 .picker { gap: 0; padding: 10px 12px }
-.pk-bar { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap }
+.pk-bar { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; min-width: 0 }
 .pk-sum { flex: 1 1 200px; min-width: 0 }
 .pk-sum b { font-family: var(--f-display); font-size: 1.15rem; letter-spacing: .02em }
 .pk-sum .status { font-size: .76rem; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
@@ -809,9 +809,77 @@ async function loadMatch(link, opts = {}) {
 }
 
 
+// ---------- Retraso de la tele ----------
+// La emisión llega con unos segundos de retraso respecto a los datos. Con un retraso de D segundos, cada jugada
+// se muestra D segundos después de recibirla, así que estadística, marcador y avisos van a la par que la imagen.
+// Se guarda la hora a la que llega cada jugada (por su «order»); las que ya estaban al abrir el partido se ven al momento.
+const DLY = { key: null, seen: new Map(), res: null, finAt: null, live: false, shown: null, timer: null };
+const dlySec = comp => Math.max(0, Math.min(900, Number(store.get('delay-' + comp, 0)) || 0));
+function dlyRecord(link, res) {
+  const k = link.comp + '-' + link.id, now = Date.now(), fresh = DLY.key !== k;
+  if (fresh) { DLY.key = k; DLY.seen = new Map(); DLY.finAt = null; DLY.live = !res.raw.matchFinished; DLY.shown = null; }
+  for (const p of res.raw.plays) if (!DLY.seen.has(p.order)) DLY.seen.set(p.order, fresh ? -Infinity : now);
+  if (res.raw.matchFinished && DLY.finAt == null) DLY.finAt = fresh ? -Infinity : now;
+  DLY.res = res;
+}
+const dlyOn = link => DLY.live && DLY.key === link.comp + '-' + link.id && dlySec(link.comp) > 0;
+// Lo que se ve ahora: las jugadas recibidas hace al menos D segundos
+function dlyView(link, res) {
+  if (!dlyOn(link)) { DLY.shown = null; return res; }
+  const cut = Date.now() - dlySec(link.comp) * 1000;
+  const plays = res.raw.plays.filter(p => (DLY.seen.get(p.order) ?? -Infinity) <= cut);
+  const fin = DLY.finAt != null && DLY.finAt <= cut && plays.length === res.raw.plays.length;
+  DLY.shown = plays.length + '|' + fin;
+  if (fin) return res;
+  const sig = 'dly|' + DLY.shown + '|' + dlySec(link.comp);
+  return Object.assign({}, res, { raw: Object.assign({}, res.raw, { plays, matchFinished: false }), header: { status: 'STARTED' }, sig, dsig: sig, delayed: true });
+}
+// Cada segundo se mira si ya toca enseñar alguna jugada más
+function dlyTimer(link) {
+  clearInterval(DLY.timer); DLY.timer = null;
+  if (!dlyOn(link)) return;
+  DLY.timer = setInterval(() => {
+    if (!dlyOn(link) || S.matchId !== link.id || !DLY.res) { clearInterval(DLY.timer); DLY.timer = null; return; }
+    const before = DLY.shown; dlyView(link, DLY.res); const now = DLY.shown; DLY.shown = before;
+    if (now !== before) applyResult(link, DLY.res, { silent: true });
+  }, 1000);
+}
+function setDelay(comp, sec) {
+  store.set('delay-' + comp, Math.max(0, Math.min(900, Math.round(sec) || 0)));
+  if (S.g && !S.sample && DLY.res && S.matchId != null) { const link = { comp: S.g.comp, id: S.matchId }; S.sig = null; applyResult(link, DLY.res, { silent: true }); }
+  render();
+}
+// Jugada de referencia para medir el retraso: la última canasta recibida mientras la herramienta estaba abierta
+function dlyRef(g) {
+  if (!DLY.res) return null;
+  const full = A.parseGame(DLY.res.raw, { id: S.matchId });
+  for (let i = full.events.length - 1; i >= 0; i--) { const e = full.events[i]; if (!(e.d[0] || e.d[1])) continue;
+    const t = DLY.seen.get(e.order); if (t == null || !isFinite(t)) return null;
+    return { e, t, name: e.pid && full.players.get(e.pid) ? full.players.get(e.pid).name : '', abbr: full.teams[e.side].abbr }; }
+  return null;
+}
+function delayPanel(g) {
+  const comp = g.comp, D = dlySec(comp), ref = dlyRef(g);
+  return `<section class="panel dly-panel"><div class="sec-h"><h2>📺 Ir a la par que la tele</h2><span class="note">${COMPS[comp].short}: se guarda para los partidos de esta competición en este dispositivo</span></div>
+    <p class="note" style="margin:0 0 10px">La emisión llega con retraso. Con un retraso puesto, cada jugada (estadística, marcador y avisos) aparece aquí esos segundos después de recibirla, como si el partido fuese en ese momento.</p>
+    <div class="grid2"><div class="stack" style="gap:8px">
+      <div class="row"><label class="lbl" for="in-dly">Retraso</label><input type="number" id="in-dly" min="0" max="900" step="1" value="${D}" style="width:90px"> <span>segundos</span></div>
+      <div class="row">${[-10, -5, -1, 1, 5, 10].map(n => `<button class="chipbtn" data-dlyadd="${n}">${n > 0 ? '+' : '−'}${Math.abs(n)} s</button>`).join('')}${D ? '<button class="btn ghost" data-dlyset="0">Quitar retraso</button>' : ''}</div>
+      <p class="note" style="margin:0">Si aquí ves una jugada antes que en la tele, súbelo; si la tele va por delante, bájalo.${DLY.live ? '' : ' Este partido ya estaba terminado al abrirlo: el retraso solo se aplica a partidos en directo.'}</p></div>
+    <div class="stack" style="gap:8px"><h3 style="margin:0">Medirlo con una canasta</h3>
+      ${ref ? `<p style="margin:0">Última canasta recibida: <b>${esc(ref.abbr)} · ${esc(short(ref.name) || 'canasta')}</b>, ${qLabel(ref.e.q)} ${ref.e.clock}, marcador <b class="n">${ref.e.sh}–${ref.e.sa}</b>.</p>
+        <p class="note" style="margin:0">Cuando la veas en la tele (marcador ${ref.e.sh}–${ref.e.sa}), pulsa:</p>
+        <div class="row"><button class="btn" data-dlysync="${ref.e.order}">📺 Ahora la veo en la tele</button></div>
+        <p class="note" style="margin:0">Ojo: puede adelantarte esa canasta si aún no la has visto.</p>`
+      : '<p class="note" style="margin:0">Espera a la próxima canasta con la herramienta abierta (las que ya estaban al abrir el partido no sirven para medirlo) o pon los segundos a mano.</p>'}
+    </div></div></section>`;
+}
 // Aplica un resultado descargado (o recibido por el canal en directo) a la vista
 function applyResult(link, res, opts = {}) {
   const st = $('#st-match');
+  const full = res;
+  dlyRecord(link, full);
+  res = dlyView(link, full);
   const sameGame = opts.silent && S.g && !S.sample && S.g.comp === link.comp && S.matchId === link.id;
   const same = sameGame && S.sig === res.sig;
   // Mismas jugadas y solo avanza el reloj: se actualiza el estado del marcador sin recalcular ni redibujar
@@ -823,7 +891,8 @@ function applyResult(link, res, opts = {}) {
     S.g = A.parseGame(res.raw, { id: link.id, header: res.header });
     S.g.comp = link.comp; S.g.hasShots = S.g.events.some(e => e.x != null && e.x !== 0);
     S.sample = false; S.matchId = link.id; S.sig = res.sig; S.dsig = res.dsig;
-    if (!opts.saved) saveGame(link, res, S.g);
+    S.g.delayed = !!res.delayed;
+    if (!opts.saved) saveGame(link, full, S.g);
     checkAlerts();
     store.set('last', link.comp + '-' + link.id);
     try { if (location.hash !== '#' + link.comp + '-' + link.id) history.replaceState(null, '', '#' + link.comp + '-' + link.id); } catch (e) { }
@@ -832,11 +901,12 @@ function applyResult(link, res, opts = {}) {
   const when = S.lastFetch.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   st.className = 'status';
   const slow = !S.g.finished && liveDelay() > S.every ? ' · sin cambios: se comprueba cada ' + liveDelay() + ' s' : '';
-  st.textContent = COMPS[link.comp].short + ' · ' + (S.g.finished ? 'Final' : 'En juego') + ' · ' + res.raw.plays.length + ' jugadas · actualizado ' + when + (BWS.ws && BWS.ws.readyState === 1 && BWS.id === link.id && !S.g.finished ? ' · tiempo real' : '') + slow;
+  st.textContent = COMPS[link.comp].short + ' · ' + (S.g.finished ? 'Final' : 'En juego') + ' · ' + res.raw.plays.length + ' jugadas · actualizado ' + when + (dlyOn(link) && res.delayed ? ' · 📺 con ' + dlySec(link.comp) + ' s de retraso' : '') + (BWS.ws && BWS.ws.readyState === 1 && BWS.id === link.id && !S.g.finished ? ' · tiempo real' : '') + slow;
   st.title = 'Datos de ' + res.src;
   $('#pk-title').textContent = pickTitle();
   if (!opts.silent) { setupLive(); setPick(false); const at = gameKeyIndex(); if (at >= 0 && at !== S.cal.i) { S.cal.i = at; fillMatches().catch(() => { }); } else markCards(); }
   if (link.comp === 'bcl' && !S.g.finished) bclSocket(link.id); else if (BWS.id === link.id && S.g.finished) stopBclSocket();
+  if (!opts.silent || !DLY.timer) dlyTimer(link);
   if (!same && !clockOnly) { if (opts.silent) scheduleRender(); else render(); }
 }
 // Partido aún sin empezar: se reintenta solo y se abre en cuanto haya jugadas
@@ -1461,7 +1531,7 @@ function scoreboard(g) {
   const qs = g.quarterScores.map(q => `<span>${qLabel(q.q)} ${q.h}–${q.a}</span>`).join('');
   const allOk = v.ok === v.n && v.ptsOk && v.minOk === v.minN && v.pmOk === v.pmN;
   const extraV = (v.minN ? ` · minutos ${v.minOk}/${v.minN}` : '') + (v.pmN ? ` · +/- ${v.pmOk}/${v.pmN}` : '');
-  const val = v.n ? `<span class="pill ${allOk ? 'ok' : 'warn'}" tabindex="0" data-tip="${esc(allOk ? 'Las estadísticas calculadas desde las jugadas coinciden con las oficiales de cada jugador' + (v.minN ? ', incluidos minutos en pista y +/-' : '') + '.' : 'Diferencias: ' + v.diffs.slice(0, 6).map(esc).join(' · '))}">${allOk ? '✓' : '!'} Cuadre con la estadística oficial ${v.ok}/${v.n}${extraV}</span>` : '';
+  const val = v.n && !g.delayed ? `<span class="pill ${allOk ? 'ok' : 'warn'}" tabindex="0" data-tip="${esc(allOk ? 'Las estadísticas calculadas desde las jugadas coinciden con las oficiales de cada jugador' + (v.minN ? ', incluidos minutos en pista y +/-' : '') + '.' : 'Diferencias: ' + v.diffs.slice(0, 6).map(esc).join(' · '))}">${allOk ? '✓' : '!'} Cuadre con la estadística oficial ${v.ok}/${v.n}${extraV}</span>` : '';
   const compTag = `<span class="pill">${esc(COMPS[g.comp || 'acb'].name)}</span>`;
   const warn = g.warnings.length ? `<span class="pill warn" tabindex="0" data-tip="${esc(g.warnings.map(esc).join(' '))}">! Aviso en los datos</span>` : '';
   const sm = S.sample ? '<span class="badge-ex">Ejemplo</span>' : '';
@@ -1469,7 +1539,7 @@ function scoreboard(g) {
     <div class="team"><span class="ab"><i class="sw t0"></i>${esc(g.teams[0].abbr)} · Local</span><span class="nm">${esc(g.teams[0].name)}</span></div>
     <div class="score"><div class="big">${g.final[0]}<span class="faint">–</span>${g.final[1]}</div><div class="st ${live ? 'live' : ''}" id="sb-st">${st}</div><div class="qs">${qs}</div></div>
     <div class="team r"><span class="ab">Visitante · ${esc(g.teams[1].abbr)}<i class="sw t1"></i></span><span class="nm">${esc(g.teams[1].name)}</span></div>
-  </div><div class="boardfoot">${sm}${compTag}${val}${warn}<button class="pill pill-btn" data-alerts="1" aria-expanded="${!!S.alertsOpen}" title="Elegir avisos y ver el historial">🔔 Avisos${AL.list.length ? ' · ' + AL.list.length : ''}</button><span>${g.poss.filter(p => p.side === 0).length} posesiones por equipo</span><span>${g.events.length} jugadas</span></div></section>`;
+  </div><div class="boardfoot">${sm}${compTag}${val}${warn}${(live || DLY.live && DLY.key === (g.comp + '-' + S.matchId)) ? `<button class="pill pill-btn" data-dly="1" aria-expanded="${!!S.dlyOpen}" title="Retrasar los datos para ir a la par que la emisión">📺 ${dlySec(g.comp) ? 'Retraso ' + dlySec(g.comp) + ' s' : 'Retraso tele'}</button>` : ''}<button class="pill pill-btn" data-alerts="1" aria-expanded="${!!S.alertsOpen}" title="Elegir avisos y ver el historial">🔔 Avisos${AL.list.length ? ' · ' + AL.list.length : ''}</button><span>${g.poss.filter(p => p.side === 0).length} posesiones por equipo</span><span>${g.events.length} jugadas</span></div></section>`;
 }
 const TABS = [['entrenador', 'Entrenador'], ['resumen', 'Resumen'], ['factores', 'Factores'], ['jugadores', 'Jugadores'], ['quintetos', 'Quintetos'], ['cara', 'Cara a cara'], ['rotaciones', 'Rotaciones'], ['dinamica', 'Dinámica'], ['posesiones', 'Posesiones'], ['tiro', 'Tiro'], ['clutch', 'Clutch'], ['jugadas', 'Jugadas']];
 const STABS = [['informe', 'Informe del rival'], ['resumen', 'Resumen'], ['jugadores', 'Jugadores'], ['quintetos', 'Quintetos'], ['posesiones', 'Posesiones'], ['cierres', 'Clutch y cierres'], ['evolucion', 'Evolución'], ['comparar', 'Comparar jugadores'], ['liga', 'Liga'], ['partidos', 'Partidos']];
@@ -3458,7 +3528,7 @@ function render(silent) {
     if (!g) { view.innerHTML = `<div class="panel empty">${S.waiting ? 'El partido aún no ha empezado: se abrirá solo en cuanto haya jugadas.' : S.booting ? 'Cargando partido…' : 'Carga un partido para empezar.'}</div>`; return; }
     if (!TABS.find(t => t[0] === S.tab)) S.tab = 'resumen';
     const V = { entrenador: vEntrenador, resumen: vResumen, factores: vFactores, jugadores: vJugadores, quintetos: vQuintetos, cara: vCara, rotaciones: vRotaciones, dinamica: vDinamica, posesiones: vPosesiones, tiro: vTiro, clutch: vClutch, jugadas: vJugadas }[S.tab];
-    html = scoreboard(g) + (S.alertsOpen ? alertsPanel(g) : '') + tabsBar(TABS, S.tab, 'data-tab') + `<div class="stack" id="tabpanel" role="tabpanel" aria-labelledby="tab-${S.tab}" style="margin-top:14px">${V(g)}</div>`;
+    html = scoreboard(g) + (S.alertsOpen ? alertsPanel(g) : '') + (S.dlyOpen && !S.sample ? delayPanel(g) : '') + tabsBar(TABS, S.tab, 'data-tab') + `<div class="stack" id="tabpanel" role="tabpanel" aria-labelledby="tab-${S.tab}" style="margin-top:14px">${V(g)}</div>`;
   } else {
     const list = S.scout.list;
     if (!list.length) { view.innerHTML = `<div class="panel empty">Elige un equipo y pulsa «Cargar partidos». Se analizarán jugada a jugada todos sus partidos terminados.</div>`; return; }
@@ -3556,6 +3626,10 @@ document.addEventListener('click', async e => {
   else if (d.cmpstat) { S.cmpStat = d.cmpstat; render(); }
   else if (d.cmpper) { S.cmpPer = d.cmpper; render(); }
   else if (d.alerts) { S.alertsOpen = !S.alertsOpen; render(); }
+  else if (d.dly) { S.dlyOpen = !S.dlyOpen; render(); }
+  else if (d.dlyadd && S.g) setDelay(S.g.comp, dlySec(S.g.comp) + Number(d.dlyadd));
+  else if (d.dlyset != null && S.g) setDelay(S.g.comp, Number(d.dlyset));
+  else if (d.dlysync && S.g) { const t = DLY.seen.get(Number(d.dlysync)); if (t != null && isFinite(t)) setDelay(S.g.comp, (Date.now() - t) / 1000); }
   else if (d.adefault) { store.set('alerts', alertCfg()); const st = $('#st-alerts'); if (st) st.textContent = 'Guardado: los próximos partidos empezarán con estos avisos.'; }
   else if (d.copy) {
     const txt = tableText(d.copy, '\t');
@@ -3587,6 +3661,7 @@ document.addEventListener('change', e => {
   else if (t.dataset && t.dataset.smfix != null) { if (t.value && t.dataset.smfix) smFix(t.dataset.smfix, Number(t.value)); }
   else if (t.id === 'sel-smstart') { const c = smCfg(); c.teams[c.cur].start = Number(t.value); smSave(c); render(true); smFill(); }
   else if (t.id === 'sel-smt') { S.smT = t.value; const l = $('#sm-plist'); if (l) { const c = smCfg(); l.innerHTML = smPoolList(c.teams[c.cur], smRn()); } }
+  else if (t.id === 'in-dly' && S.g) setDelay(S.g.comp, Number(t.value));
   else if (t.id === 'sel-evop') { S.evoPlayer = Number(t.value); render(); }
   else if (/^sel-cmp[tp][01]$/.test(t.id)) { const C = S.cmp || (S.cmp = {}), i = t.id.slice(-1); if (t.id[7] === 't') { C['t' + i] = Number(t.value); C['p' + i] = null; } else C['p' + i] = Number(t.value); render(); }
   else if (t.id === 'sel-cara') { S.caraA = Number(t.value); render(); }
