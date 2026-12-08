@@ -844,8 +844,10 @@ function dlyTimer(link) {
     if (now !== before) applyResult(link, DLY.res, { silent: true });
   }, 1000);
 }
+const dlyComp = () => S.mode === 'sm' ? 'acb' : S.g && !S.sample ? S.g.comp : null;
 function setDelay(comp, sec) {
   store.set('delay-' + comp, Math.max(0, Math.min(900, Math.round(sec) || 0)));
+  if (S.mode === 'sm') { SM.sig = null; render(true); smRefresh(); return; }
   if (S.g && !S.sample && DLY.res && S.matchId != null) { const link = { comp: S.g.comp, id: S.matchId }; S.sig = null; applyResult(link, DLY.res, { silent: true }); }
   render();
 }
@@ -858,13 +860,18 @@ function dlyRef(g) {
     return { e, t, name: e.pid && full.players.get(e.pid) ? full.players.get(e.pid).name : '', abbr: full.teams[e.side].abbr }; }
   return null;
 }
+// Segundos de retraso: casilla y botones (Partido y Supermanager)
+function delayControls(comp) {
+  const D = dlySec(comp);
+  return `<div class="row"><label class="lbl" for="in-dly">Retraso</label><input type="number" id="in-dly" min="0" max="900" step="1" value="${D}" style="width:90px"> <span>segundos</span></div>
+      <div class="row">${[-10, -5, -1, 1, 5, 10].map(n => `<button class="chipbtn" data-dlyadd="${n}">${n > 0 ? '+' : '−'}${Math.abs(n)} s</button>`).join('')}${D ? '<button class="btn ghost" data-dlyset="0">Quitar retraso</button>' : ''}</div>`;
+}
 function delayPanel(g) {
   const comp = g.comp, D = dlySec(comp), ref = dlyRef(g);
   return `<section class="panel dly-panel"><div class="sec-h"><h2>📺 Ir a la par que la tele</h2><span class="note">${COMPS[comp].short}: se guarda para los partidos de esta competición en este dispositivo</span></div>
     <p class="note" style="margin:0 0 10px">La emisión llega con retraso. Con un retraso puesto, cada jugada (estadística, marcador y avisos) aparece aquí esos segundos después de recibirla, como si el partido fuese en ese momento.</p>
     <div class="grid2"><div class="stack" style="gap:8px">
-      <div class="row"><label class="lbl" for="in-dly">Retraso</label><input type="number" id="in-dly" min="0" max="900" step="1" value="${D}" style="width:90px"> <span>segundos</span></div>
-      <div class="row">${[-10, -5, -1, 1, 5, 10].map(n => `<button class="chipbtn" data-dlyadd="${n}">${n > 0 ? '+' : '−'}${Math.abs(n)} s</button>`).join('')}${D ? '<button class="btn ghost" data-dlyset="0">Quitar retraso</button>' : ''}</div>
+      ${delayControls(comp)}
       <p class="note" style="margin:0">Si aquí ves una jugada antes que en la tele, súbelo; si la tele va por delante, bájalo.${DLY.live ? '' : ' Este partido ya estaba terminado al abrirlo: el retraso solo se aplica a partidos en directo.'}</p></div>
     <div class="stack" style="gap:8px"><h3 style="margin:0">Medirlo con una canasta</h3>
       ${ref ? `<p style="margin:0">Última canasta recibida: <b>${esc(ref.abbr)} · ${esc(short(ref.name) || 'canasta')}</b>, ${qLabel(ref.e.q)} ${ref.e.clock}, marcador <b class="n">${ref.e.sh}–${ref.e.sa}</b>.</p>
@@ -2820,6 +2827,24 @@ function smFind(pid, ids) { for (const id of ids) { const s = smData(id); if (s 
 function smWeek(t, rn) { const ids = smRoundIds(rn); return smR(smRoster(t, rn).reduce((a, pid) => { const f = smFind(pid, ids); return a + (f ? smPts(f.row, f.s) : 0); }, 0)); }
 const smRn = () => { const r = SM.rounds && SM.rounds.find(x => x.id === SM.rid); return r ? r.roundNumber : SM.cur || 1; };
 
+// Retraso de la tele en el Supermanager: el mismo de la Liga Endesa, partido a partido (ver DLY)
+const SMD = new Map();
+function smDelay(id, res) {
+  const now = Date.now(); let r = SMD.get(id); const fresh = !r;
+  if (fresh) { r = { seen: new Map(), finAt: null, live: !res.raw.matchFinished }; SMD.set(id, r); }
+  for (const p of res.raw.plays) if (!r.seen.has(p.order)) r.seen.set(p.order, fresh ? -Infinity : now);
+  if (res.raw.matchFinished && r.finAt == null) r.finAt = fresh ? -Infinity : now;
+  const D = dlySec('acb'); if (!D || !r.live) return res;
+  const cut = now - D * 1000, plays = res.raw.plays.filter(p => (r.seen.get(p.order) ?? -Infinity) <= cut);
+  if (r.finAt != null && r.finAt <= cut && plays.length === res.raw.plays.length) return res;
+  const last = plays.reduce((a, p) => !a || p.order > a.order ? p : a, null);
+  return Object.assign({}, res, { raw: Object.assign({}, res.raw, { plays, matchFinished: false }), sig: 'dly|' + plays.length + '|' + D, delayed: true,
+    header: { status: 'STARTED', period: last ? last.quarter : 1, clock: last ? last.minute + ':' + String(last.second).padStart(2, '0') : '' }, score: last ? [last.scoreHome, last.scoreAway] : [0, 0] });
+}
+function smDelayBtn() { const D = dlySec('acb'); return `<button class="chipbtn" data-smdly="1" aria-expanded="${!!S.smDlyOpen}" title="Retrasar los datos para ir a la par que la emisión">📺 ${D ? 'Retraso ' + D + ' s' : 'Retraso tele'}</button>`; }
+function smDelayPanel() {
+  return S.smDlyOpen ? `<div class="sm-dly stack" style="gap:8px;margin-top:10px"><p class="note" style="margin:0">La emisión llega con retraso. Con un retraso puesto, los puntos, el marcador y el reloj de cada partido van esos segundos por detrás de los datos, a la par que la tele. Es el mismo retraso de los partidos de la Liga Endesa en «Partido» (allí también se puede medir con una canasta).</p>${delayControls('acb')}</div>` : '';
+}
 async function smRefresh() {
   if (SM.busy) return; SM.busy = true;
   try {
@@ -2838,12 +2863,15 @@ async function smRefresh() {
     const todo = SM.matches.filter(m => (m.status === 'FIN' && !(smCache()[m.id] && smCache()[m.id].v)) || (m.status === 'LIVE' && (teamIds.has(m.home.id) || teamIds.has(m.away.id))));
     let saved = false;
     await pool(todo, 4, async m => {
-      const res = await fetchGame('acb', m.id); if (!res) return;
+      const res0 = await fetchGame('acb', m.id); if (!res0) return;
+      const res = smDelay(m.id, res0);
       const g = A.parseGame(res.raw, { id: m.id, header: res.header }); smAddPool(g);
       const sum = smSummary(g, rn);
       if (m.status === 'FIN' && g.finished) { smCache()[m.id] = sum; SM.live.delete(m.id); saved = true; }
-      else { const last = g.events[g.events.length - 1], on = []; if (last) last.linAfter.forEach(l => String(l || '').split(',').forEach(x => x && on.push(Number(x)))); SM.live.set(m.id, Object.assign(sum, { hdr: res.header, sig: res.sig, on })); }
+      else { const last = g.events[g.events.length - 1], on = []; if (last) last.linAfter.forEach(l => String(l || '').split(',').forEach(x => x && on.push(Number(x)))); SM.live.set(m.id, Object.assign(sum, { hdr: res.header, sig: res.sig, on, dsc: res.delayed ? res.score : null })); }
     });
+    // Con retraso: marcador y estado de los partidos como van en la tele (la lista de la ACB va por delante)
+    SM.matches.forEach(m => { const d = SM.live.get(m.id); if (d && d.dsc) { m.status = 'LIVE'; m.hs = d.dsc[0]; m.as = d.dsc[1]; } });
     if (saved) smSaveCache();
     SM.err = '';
   } catch (e) { SM.err = e.auth ? e.message : isNet(e) ? 'Sin conexión con la API de la ACB. Se reintenta.' : e.message; }
@@ -3469,7 +3497,7 @@ function vSM() {
   // Panel para mostrar u ocultar equipos (los ocultos no salen en los botones, ni en Temporada, ni se siguen en directo)
   const teamsPanel = S.smTeamsOpen ? `<div class="sm-teamsp"><span class="lbl">Equipos a la vista</span>${cfg.teams.map((x, i) => `<label class="sm-teamck"><input type="checkbox" data-smhide="${i}" ${x.hide ? '' : 'checked'} ${!x.hide && cfg.teams.filter(y => !y.hide).length === 1 ? 'disabled' : ''}> ${esc(x.name)}</label>`).join('')}<button class="lnk" data-smteams="0">Hecho</button></div>` : '';
   const V = view === 'temporada' ? vSMTemporada(cfg) : view === 'plantilla' ? vSMPlantilla(cfg, t, rn) : vSMJornada(cfg, t, rn);
-  return `<section class="panel sm-top"><div class="sm-toprow"><div class="filters" role="group" aria-label="Mis equipos">${chips}<button class="chipbtn" data-smnew="1" title="Equipo hecho a mano, sin Supermanager">+ Nuevo</button><button class="chipbtn" data-smteams="${S.smTeamsOpen ? 0 : 1}" aria-expanded="${!!S.smTeamsOpen}" title="Mostrar u ocultar equipos">⚙ Equipos${nHid ? ` <span class="faint">(${nHid} oculto${nHid > 1 ? 's' : ''})</span>` : ''}</button></div>${smConnMini()}</div>${teamsPanel}${smConnMsg()}</section>`
+  return `<section class="panel sm-top"><div class="sm-toprow"><div class="filters" role="group" aria-label="Mis equipos">${chips}<button class="chipbtn" data-smnew="1" title="Equipo hecho a mano, sin Supermanager">+ Nuevo</button><button class="chipbtn" data-smteams="${S.smTeamsOpen ? 0 : 1}" aria-expanded="${!!S.smTeamsOpen}" title="Mostrar u ocultar equipos">⚙ Equipos${nHid ? ` <span class="faint">(${nHid} oculto${nHid > 1 ? 's' : ''})</span>` : ''}</button></div>${smDelayBtn()}${smConnMini()}</div>${teamsPanel}${smDelayPanel()}${smConnMsg()}</section>`
     + `<div class="sm-tabsrow">${tabsBar([['jornada', 'Jornada'], ['temporada', 'Temporada'], ['plantilla', 'Plantilla']], view, 'data-smview')}<div class="filters sm-metric" role="group" aria-label="Qué contar"><button class="chipbtn" data-smmetric="sm" aria-pressed="${!smBk()}">Puntos SM</button><button class="chipbtn" data-smmetric="broker" aria-pressed="${smBk()}" title="BrokerBasket: cómo sube o baja el precio de tus jugadores">Broker</button></div></div>`
     + `<div class="stack" id="tabpanel" role="tabpanel" aria-labelledby="tab-${view}" style="margin-top:14px">${V}</div>`;
 }
@@ -3627,8 +3655,9 @@ document.addEventListener('click', async e => {
   else if (d.cmpper) { S.cmpPer = d.cmpper; render(); }
   else if (d.alerts) { S.alertsOpen = !S.alertsOpen; render(); }
   else if (d.dly) { S.dlyOpen = !S.dlyOpen; render(); }
-  else if (d.dlyadd && S.g) setDelay(S.g.comp, dlySec(S.g.comp) + Number(d.dlyadd));
-  else if (d.dlyset != null && S.g) setDelay(S.g.comp, Number(d.dlyset));
+  else if (d.smdly) { S.smDlyOpen = !S.smDlyOpen; render(true); }
+  else if (d.dlyadd && dlyComp()) setDelay(dlyComp(), dlySec(dlyComp()) + Number(d.dlyadd));
+  else if (d.dlyset != null && dlyComp()) setDelay(dlyComp(), Number(d.dlyset));
   else if (d.dlysync && S.g) { const t = DLY.seen.get(Number(d.dlysync)); if (t != null && isFinite(t)) setDelay(S.g.comp, (Date.now() - t) / 1000); }
   else if (d.adefault) { store.set('alerts', alertCfg()); const st = $('#st-alerts'); if (st) st.textContent = 'Guardado: los próximos partidos empezarán con estos avisos.'; }
   else if (d.copy) {
@@ -3661,7 +3690,7 @@ document.addEventListener('change', e => {
   else if (t.dataset && t.dataset.smfix != null) { if (t.value && t.dataset.smfix) smFix(t.dataset.smfix, Number(t.value)); }
   else if (t.id === 'sel-smstart') { const c = smCfg(); c.teams[c.cur].start = Number(t.value); smSave(c); render(true); smFill(); }
   else if (t.id === 'sel-smt') { S.smT = t.value; const l = $('#sm-plist'); if (l) { const c = smCfg(); l.innerHTML = smPoolList(c.teams[c.cur], smRn()); } }
-  else if (t.id === 'in-dly' && S.g) setDelay(S.g.comp, Number(t.value));
+  else if (t.id === 'in-dly' && dlyComp()) setDelay(dlyComp(), Number(t.value));
   else if (t.id === 'sel-evop') { S.evoPlayer = Number(t.value); render(); }
   else if (/^sel-cmp[tp][01]$/.test(t.id)) { const C = S.cmp || (S.cmp = {}), i = t.id.slice(-1); if (t.id[7] === 't') { C['t' + i] = Number(t.value); C['p' + i] = null; } else C['p' + i] = Number(t.value); render(); }
   else if (t.id === 'sel-cara') { S.caraA = Number(t.value); render(); }
