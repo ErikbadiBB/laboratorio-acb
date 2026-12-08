@@ -2806,13 +2806,35 @@ const smSave = c => store.set('sm', c);
 const smRoster = (t, rn) => { let r = []; for (const h of t.hist) if (h.from <= rn) r = h.players; return r; };
 function smSetRoster(t, rn, players) { const h = t.hist.find(x => x.from === rn); if (h) h.players = players; else { t.hist.push({ from: rn, players }); t.hist.sort((a, b) => a.from - b.from); } }
 const smPool = () => store.get('sm-pool', {}) || {};
-function smAddPool(g) {
-  const pl = smPool(); let ch = 0;
-  g.players.forEach((p, pid) => { const t = g.teams[p.side], o = pl[pid]; if (!o || o.t !== t.id || o.n !== p.name || (!o.i && p.img)) { pl[pid] = { n: p.name, t: t.id, a: t.abbr, tn: t.name }; if (p.img) pl[pid].i = p.img; ch++; } });
+// Lista de jugadores: el equipo es el del partido más reciente (r = jornada). Un partido de una jornada anterior
+// (al mirar jornadas antiguas o completar el acumulado) no le devuelve a un jugador traspasado su equipo de antes
+function smAddPool(g, rn) {
+  const pl = smPool(); let ch = 0; rn = Number(rn) || 0;
+  g.players.forEach((p, pid) => { const t = g.teams[p.side], o = pl[pid];
+    if (o && (o.r || 0) > rn) { if (!o.i && p.img) { o.i = p.img; ch++; } return; }
+    if (!o || o.t !== t.id || o.n !== p.name || (!o.i && p.img) || (o.r || 0) < rn) { const i = p.img || (o && o.i); pl[pid] = { n: p.name, t: t.id, a: t.abbr, tn: t.name, r: rn }; if (i) pl[pid].i = i; ch++; } });
   if (ch) store.set('sm-pool', pl);
   const tl = smTeamsInfo(); let tc = 0;
   g.teams.forEach(t => { if (t.id != null && (t.logo || t.color) && (!tl[t.id] || tl[t.id].l !== t.logo)) { tl[t.id] = { l: t.logo || null, c: t.color || null, a: t.abbr }; tc++; } });
   if (tc) store.set('sm-teams', tl);
+}
+// Repara la lista con los partidos guardados: equipo = el de la última jornada que jugó (listas guardadas antes de llevar la jornada)
+function smPoolFix() {
+  const pl = smPool(), last = {}, info = smTeamNames(pl); let ch = 0;
+  Object.values(smCache()).forEach(s => { if (s && s.p && s.r) Object.entries(s.p).forEach(([pid, row]) => { if (!last[pid] || s.r > last[pid].r) last[pid] = { r: s.r, t: row[1] }; }); });
+  Object.entries(last).forEach(([pid, l]) => { const o = pl[pid]; if (!o || (o.r || 0) > l.r) return;
+    if (o.t !== l.t && info[l.t]) { Object.assign(o, { t: l.t, a: info[l.t].a, tn: info[l.t].tn }); ch++; }
+    if ((o.r || 0) < l.r) { o.r = l.r; ch++; } });
+  if (ch) store.set('sm-pool', pl);
+  return ch;
+}
+// Siglas y nombre de cada equipo de la ACB (de la lista de jugadores y de los escudos)
+function smTeamNames(pl) {
+  const info = {};
+  Object.values(pl).forEach(o => { if (o.t != null && o.tn && !info[o.t]) info[o.t] = { a: o.a, tn: o.tn }; });
+  (SM.matches || []).forEach(m => [m.home, m.away].forEach(t => { if (t && t.id != null && t.abbr && !info[t.id]) info[t.id] = { a: t.abbr, tn: t.name || t.abbr }; }));
+  Object.entries(smTeamsInfo()).forEach(([id, x]) => { if (!info[id] && x.a) info[id] = { a: x.a, tn: x.a }; });
+  return info;
 }
 const smTeamsInfo = () => store.get('sm-teams', {}) || {}; // escudo y color de cada equipo (de la API de la ACB)
 function smTeamLogos(ms) { // el calendario también trae el escudo: así están todos aunque su partido no haya empezado
@@ -2881,7 +2903,7 @@ async function smRefresh() {
     await pool(todo, 4, async m => {
       const res0 = await fetchGame('acb', m.id); if (!res0) return;
       const res = smDelay(m.id, res0);
-      const g = A.parseGame(res.raw, { id: m.id, header: res.header }); smAddPool(g);
+      const g = A.parseGame(res.raw, { id: m.id, header: res.header }); smAddPool(g, rn);
       const sum = smSummary(g, rn);
       if (m.status === 'FIN' && g.finished) { smCache()[m.id] = sum; SM.live.delete(m.id); saved = true; }
       else { const last = g.events[g.events.length - 1], on = []; if (last) last.linAfter.forEach(l => String(l || '').split(',').forEach(x => x && on.push(Number(x)))); SM.live.set(m.id, Object.assign(sum, { hdr: res.header, sig: res.sig, on, dsc: res.delayed ? res.score : null })); }
@@ -2904,7 +2926,7 @@ async function smTick(first) {
 }
 async function smStart() {
   SM.on = true; await smTick(true); if (!SM.on) return;
-  if (!Object.keys(smPool()).length) await smLoadRoster();
+  if (!Object.keys(smPool()).length) await smLoadRoster(); else if (smPoolFix() && S.mode === 'sm') { SM.sig = null; render(true); }
   if (smAuth() && Date.now() - (store.get('sm-sync', 0) || 0) > 5 * 60000) await smSync(true); // tus equipos de Supermanager, al día
   smFill();
 }
@@ -2917,8 +2939,8 @@ async function smFetchFinished(list, label) {
     try { const res = await fetchGame('acb', id); if (res) { const g = A.parseGame(res.raw, { id }); games.push([rn, g]); if (g.finished) smCache()[id] = smSummary(g, rn); } } catch (e) { if (e.auth) throw e; }
     SM.msg = `${label}: ${++done} de ${list.length} partidos…`; smStatus();
   });
-  games.sort((a, b) => a[0] - b[0]).forEach(([, g]) => smAddPool(g)); // en orden: si un jugador cambió de equipo, vale el último
-  smSaveCache();
+  games.sort((a, b) => a[0] - b[0]).forEach(([rn, g]) => smAddPool(g, rn)); // si un jugador cambió de equipo, vale el de la última jornada
+  smSaveCache(); smPoolFix();
 }
 // Lista de jugadores de la competición: partidos de las últimas 4 jornadas (crece sola con los que se siguen)
 async function smLoadRoster(rounds = 4) { // rounds = 0: toda la temporada
@@ -3030,6 +3052,15 @@ function smxResolve(x, pool, links) {
   for (const [pid, p] of Object.entries(pool)) { const sc = smxScore(x, p); if (sc > s1) { s2 = s1; s1 = sc; top = Number(pid); } else if (sc > s2) s2 = sc; }
   return s1 >= 2 && s1 > s2 ? top : null;
 }
+// Traspasado que aún no ha jugado con su equipo nuevo: si Supermanager lo pone en otro equipo de la ACB (uno solo encaja), vale ese
+function smxTeam(x, o, info, cur) {
+  if (!o || !x.teams.length) return false;
+  const like = (s, id) => { const n = smNorm(s), a = smNorm(info[id].a), tn = smNorm(info[id].tn); return !!n && (n === a || n === tn || (n.length > 3 && tn.includes(n)) || (tn.length > 3 && n.includes(tn))); };
+  const m = Object.keys(info).filter(id => x.teams.some(s => like(s, id)));
+  if (m.length !== 1 || String(o.t) === m[0]) return false;
+  Object.assign(o, { t: isNaN(+m[0]) ? m[0] : +m[0], a: info[m[0]].a, tn: info[m[0]].tn, r: Math.max(o.r || 0, cur) });
+  return true;
+}
 // Jugadores de la ACB que se parecen a un nombre (para enlazarlo a mano)
 function smxCands(name) {
   const x = { names: [name], nums: new Set(), teams: [] }, pl = smPool();
@@ -3052,7 +3083,7 @@ async function smSync(quiet) {
     const cur = SM.cur || smRn(), curR = (SM.rounds || []).find(r => r.roundNumber === cur);
     const ms = curR && curR.id === SM.rid && SM.matches.length ? SM.matches : curR ? ((((await api('/matchdata/Menu/matchlist?roundId=' + curR.id)) || {}).matches) || []).map(acbGame) : [];
     const started = ms.some(m => m.status !== 'SCH'), cfg = smCfg(), pool = smPool(), links = smLinks();
-    let miss = 0, poolCh = false;
+    let miss = 0, poolCh = false; const tinfo = smTeamNames(pool);
     for (const tm of teams) {
       const rows = await smGet('/basic/userteamplayer/' + encodeURIComponent(tm.id));
       const list = (Array.isArray(rows) ? rows : []).map(smxPlayer).filter(x => !x.empty && x.names.length);
@@ -3065,9 +3096,9 @@ async function smSync(quiet) {
       t.link = { id: tm.id }; t.name = tm.name; t.pos = t.pos || {};
       if (isFinite(tm.cash)) t.cash = tm.cash; if (isFinite(tm.bval)) t.bval = tm.bval;
       const missing = new Map(); // jugadores sin reconocer: en qué jornadas estaban
-      const resolve = (lst, rn) => { const pids = [];
+      const resolve = (lst, rn, now) => { const pids = [];
         lst.forEach(x => { const pid = smxResolve(x, pool, links);
-          if (pid && !pids.includes(pid)) { pids.push(pid); if (x.pos) t.pos[pid] = x.pos; if (x.img && pool[pid] && !pool[pid].i) { pool[pid].i = x.img; poolCh = true; } }
+          if (pid && !pids.includes(pid)) { pids.push(pid); if (x.pos) t.pos[pid] = x.pos; if (now && smxTeam(x, pool[pid], tinfo, cur)) poolCh = true; if (x.img && pool[pid] && !pool[pid].i) { pool[pid].i = x.img; poolCh = true; } }
           else if (!pid) { const n = x.names.slice().sort((a, b) => b.length - a.length)[0], id = x.id || 'n:' + smNorm(n), m = missing.get(id) || { id, n, pos: x.pos, rs: [] }; if (!m.rs.includes(rn)) m.rs.push(rn); missing.set(id, m); } });
         return pids.slice(0, SM_MAX); };
       const setAt = (rn, pids) => { if (smRoster(t, rn).slice().sort().join() !== pids.slice().sort().join()) smSetRoster(t, rn, pids); };
@@ -3082,7 +3113,7 @@ async function smSync(quiet) {
       if (jrs.length) t.start = Math.min(t.start || cur, jrs[0].n);
       // Plantilla de ahora: vale desde esta jornada si aún no ha empezado; si ya empezó, desde la siguiente
       const from = !smRoster(t, cur).length ? cur : started ? cur + 1 : cur;
-      setAt(from, resolve(list, from));
+      setAt(from, resolve(list, from, true));
       t.miss = [...missing.values()].map(m => Object.assign(m, { from: Math.min(...m.rs) }));
       miss += t.miss.length;
     }

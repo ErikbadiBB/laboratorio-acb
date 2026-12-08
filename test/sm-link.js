@@ -17,7 +17,7 @@ const smx = { jwt: 'J1', refreshOk: true, calls: [], bodies: [],
   players: () => [
     { position: 1, statusTeamSquad: 'full', idPlayer: 9001, shortName: 'D. Hilliard', fullName: 'Darrun Hilliard', price: 1200000, team: { shortName: fx.h } },
     { position: 3, statusTeamSquad: 'full', idPlayer: 9002, shortName: 'NORMANTAS, M.', price: 900000 },
-    { position: 5, statusTeamSquad: 'full', idPlayer: 9003, shortName: 'N. Ongenda', fullName: 'Nick Ongenda' },
+    { position: 5, statusTeamSquad: 'full', idPlayer: 9003, shortName: 'N. Ongenda', fullName: 'Nick Ongenda', team: { shortName: 'Kids&Us Manresa' } }, // traspasado: aún sin partidos con su equipo nuevo
     { position: 3, statusTeamSquad: 'full', idPlayer: 9004, shortName: 'J. Desconocido', fullName: 'Juan Desconocido' },
     { position: 1, statusTeamSquad: 'empty' }] };
 // Plantillas guardadas de cada jornada (como /basic/userteamplayer/journeys/{id}): J1 con Juan Desconocido, J2 sin él, J3 = la de ahora, J4 vacía
@@ -78,6 +78,8 @@ const login = async pass => { d.querySelector('#in-smuser').value = 'erik'; d.qu
   check(t && t.name === 'Erik BB' && cfg().teams.length === 1, 'SM: el equipo de Supermanager debe sustituir al equipo vacío');
   check(t && [H, M, N].every(p => t.hist.find(h => h.from === 3).players.includes(p)), 'SM: Hilliard, Normantas («NORMANTAS, M.») y Ongenda deben enlazarse por nombre');
   check(t && t.pos[H] === 1 && t.pos[M] === 3 && t.pos[N] === 5, 'SM: posiciones de Supermanager');
+  const pN = JSON.parse(w.localStorage.getItem('lab-acb:sm-pool'))[N];
+  check(pN && pN.t === 4471 && pN.a === fx.a, 'SM: un traspasado que aún no ha jugado con su equipo nuevo debe salir con el equipo que dice Supermanager');
   check(t && t.miss.length === 1 && t.miss[0].n === 'Juan Desconocido', 'SM: el jugador que no se reconoce debe quedar para enlazar a mano');
   const at = (tt, rn) => { let r = []; for (const h of tt.hist) if (h.from <= rn) r = h.players; return r; };
   check(t && t.start === 1 && at(t, 1).join() === [H, M].join() && at(t, 2).join() === [H, N].join(), 'SM: las jornadas anteriores deben copiarse con su plantilla de cada jornada');
