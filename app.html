@@ -513,6 +513,7 @@ ul.sm-slots { list-style: none }
     <div class="row">
       <div class="field" style="flex:2 1 220px"><label for="sel-team">Equipo</label><select id="sel-team"><option value="">Cargando equipos…</option></select></div>
       <div class="field"><label for="sel-last">Partidos</label><select id="sel-last"><option value="all">Toda la temporada</option><option value="5">Últimos 5</option><option value="3">Últimos 3</option><option value="1">Último</option></select></div>
+      <div class="field" id="f-mix" hidden style="flex:2 1 220px"><label for="sel-mix" id="l-mix">Sumar otra competición</label><select id="sel-mix"><option value="">No sumar</option></select></div>
       <button class="btn" id="b-scout">Cargar partidos</button>
     </div>
     <div class="progress" id="sc-prog" hidden><i></i></div>
@@ -1092,7 +1093,76 @@ async function fillTeams() {
   $('#sel-fav').innerHTML = '<option value="">Ninguno</option>' + teams.map(t => `<option value="${t.id}" ${fav && t.id === fav.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('');
   S.teamList = teams;
   $('#sel-team').innerHTML = teams.map(t => `<option value="${t.id}" ${t.id === def ? 'selected' : ''}>${esc(t.name)}</option>`).join('');
+  fillMix().catch(() => { $('#f-mix').hidden = true; });
 }
+// ---------- Scouting de la Liga Endesa y la BCL juntas (equipos que juegan las dos) ----------
+// El equipo de la otra competición se busca por nombre y siglas (se puede elegir a mano y se recuerda); sus jugadores
+// se emparejan por nombre con los de la competición elegida, para que cada uno sume sus partidos de las dos.
+const mixOther = c => c === 'acb' ? 'bcl' : c === 'bcl' ? 'acb' : null;
+async function mixTeams(comp) {
+  const seen = new Map();
+  if (comp === 'bcl') (await bclGames()).forEach(m => [m.home, m.away].forEach(t => seen.set(t.id, { id: t.id, name: t.name, abbr: t.abbr })));
+  else { const c = await loadComp(); (await roundMatches(c.cur.id)).forEach(m => [m.homeTeam, m.awayTeam].forEach(t => seen.set(t.id, { id: t.id, name: t.fullName, abbr: t.abbreviatedName }))); }
+  return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name, 'es'));
+}
+const MIX_GEN = new Set(['basket', 'basketball', 'baloncesto', 'club', 'bc', 'cb', 'kk', 'sad', 'cd', 'de', 'la', 'el', 'del', 'the']);
+const mixTok = s => smNorm(s).split(' ').filter(w => w.length > 2 && !MIX_GEN.has(w));
+// Equipo de la otra competición que más se parece (siglas y palabras del nombre); null si ninguno encaja
+function mixMatch(t, list) {
+  const tk = mixTok(t.name); let best = null, s1 = 0, s2 = 0;
+  list.forEach(o => { const ok = mixTok(o.name); let sc = tk.filter(w => ok.some(v => v === w || (w.length > 4 && v.length > 4 && (v.startsWith(w) || w.startsWith(v))))).length * 2;
+    if (t.abbr && o.abbr && smNorm(t.abbr) === smNorm(o.abbr)) sc += sc ? 2 : 1;
+    if (sc > s1) { s2 = s1; s1 = sc; best = o; } else if (sc > s2) s2 = sc; });
+  return s1 >= 2 && s1 > s2 ? best : null;
+}
+async function fillMix() {
+  const other = mixOther(S.compet), f = $('#f-mix'), sel = $('#sel-mix');
+  if (!other) { f.hidden = true; sel.value = ''; return; }
+  const comp = S.compet, list = await mixTeams(other);
+  if (S.compet !== comp) return;
+  S.mixList = list;
+  $('#l-mix').textContent = 'Sumar la ' + COMPS[other].name;
+  sel.innerHTML = '<option value="">No sumar</option>' + list.map(t => `<option value="${t.id}">+ ${esc(t.name)}</option>`).join('');
+  f.hidden = false; mixPick();
+}
+// Al cambiar de equipo: si está activado sumar la otra competición, su pareja (la elegida a mano o la que se parece)
+function mixPick() {
+  const other = mixOther(S.compet), sel = $('#sel-mix'); if (!other || !S.mixList) return;
+  const id = Number($('#sel-team').value), t = (S.teamList || []).find(x => x.id === id);
+  const pairs = store.get('mix-pairs', {}) || {}, k = S.compet + '-' + id;
+  const pick = !store.get('mix-on', false) || !t ? '' : pairs[k] !== undefined ? pairs[k] : ((mixMatch(t, S.mixList) || {}).id || '');
+  sel.value = S.mixList.some(x => x.id === pick) ? String(pick) : '';
+}
+// Jugadores de nuestro equipo en la competición principal, por nombre (completo, y apellido + inicial si no se repite)
+function mixIndex(list) {
+  const full = new Map(), short = new Map();
+  list.forEach(({ g, side }) => g.players.forEach((p, pid) => { if (p.side !== side || !p.name) return;
+    const t = smNorm(p.name).split(' ').filter(Boolean); if (!t.length) return;
+    full.set(t.join(' '), pid);
+    const k = t[t.length - 1] + '|' + t[0][0], o = short.get(k); short.set(k, o === undefined || o === pid ? pid : null); }));
+  return name => { const t = smNorm(name).split(' ').filter(Boolean); if (!t.length) return null;
+    // también «Apellido, Nombre» y nombres en otro orden
+    const hit = full.get(t.join(' ')) || full.get(t.slice(1).concat(t[0]).join(' ')) || full.get([t[t.length - 1]].concat(t.slice(0, -1)).join(' '));
+    if (hit) return hit;
+    const a = short.get(t[t.length - 1] + '|' + t[0][0]), b = short.get(t[0] + '|' + (t[t.length - 1] || '')[0]);
+    if (a || b) return a || b;
+    // mismo nombre y el apellido escrito casi igual («Ansorregi» / «Ansorregui»), si solo hay uno así
+    const near = [...full.entries()].filter(([k]) => { const u = k.split(' '); return u.length === t.length && u[0] === t[0] && u.slice(1).every((w, i) => mixNear(w, t[i + 1])); });
+    return near.length === 1 ? near[0][1] : null; };
+}
+// Dos palabras iguales salvo una letra (cambiada, de más o de menos), en palabras de 5 letras o más
+function mixNear(a, b) {
+  if (a === b) return true; if (Math.min(a.length, b.length) < 5 || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0; while (i < a.length && a[i] === b[i]) i++;
+  return a.slice(i + 1) === b.slice(i + 1) || a.slice(i) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i);
+}
+// Cambia en las jugadas de la otra competición el id de cada jugador de nuestro equipo por el de la principal
+const mixRemap = (find, teamId) => raw => {
+  const home = raw.homeTeam && raw.homeTeam.id === teamId, ids = new Map();
+  return Object.assign({}, raw, { plays: raw.plays.map(p => { if (!p.playerLicenseId || !!p.local !== home) return p;
+    let id = ids.get(p.playerLicenseId); if (id === undefined) { id = find(p.playerName) || null; ids.set(p.playerLicenseId, id); }
+    return id ? Object.assign({}, p, { playerLicenseId: id }) : p; }) });
+};
 // ---------- Equipo favorito (uno por competición) ----------
 const favOf = c => store.get('fav-' + (c || S.compet), null);
 const isFav = (f, t) => !!(f && t && (t.id === f.id || (f.abbr && t.abbr === f.abbr)));
@@ -1135,7 +1205,7 @@ function setCompet(c, keepView) {
 
 // ---------- Scouting ----------
 // Partidos terminados de un equipo, analizados jugada a jugada (prog(fracción, texto) informa del avance)
-async function teamGames(comp, teamId, last, prog) {
+async function teamGames(comp, teamId, last, prog, remap) {
   let found = [];
   if (comp === 'bcl' || comp === 'lu') {
     found = (await (comp === 'lu' ? luGames() : bclGames())).filter(m => m.status === 'FIN' && (m.home.id === teamId || m.away.id === teamId)).map((m, i) => ({ id: m.id, round: m.jornada || i + 1, date: m.when }));
@@ -1157,7 +1227,7 @@ async function teamGames(comp, teamId, last, prog) {
   await pool(sel, 3, async f => {
     try {
       const res = await fetchGame(comp, f.id);
-      if (res) { const g = A.parseGame(res.raw, { id: f.id }); g.comp = comp; g.hasShots = g.events.some(e => e.x != null && e.x !== 0); out.push({ g, side: A.sideOf(g, teamId), round: f.round, date: f.date }); }
+      if (res) { const g = A.parseGame(remap ? remap(res.raw) : res.raw, { id: f.id }); g.comp = comp; g.hasShots = g.events.some(e => e.x != null && e.x !== 0); out.push({ g, side: A.sideOf(g, teamId), round: f.round, date: f.date }); }
     } catch (e) { if (e.proxy) throw e; }
     done++; prog(.3 + .7 * done / sel.length, 'Analizando partidos: ' + done + ' de ' + sel.length + '…');
   });
@@ -1167,17 +1237,30 @@ async function teamGames(comp, teamId, last, prog) {
 async function loadScout() {
   const teamId = Number($('#sel-team').value); if (!teamId) return;
   store.set('team-' + S.compet, teamId);
-  const last = $('#sel-last').value;
+  const last = $('#sel-last').value, other = mixOther(S.compet), mixId = other && !$('#f-mix').hidden ? Number($('#sel-mix').value) || 0 : 0;
   const st = $('#st-scout'), prog = $('#sc-prog'), bar = prog.querySelector('i');
   S.scout.loading = true; $('#b-scout').disabled = true; prog.hidden = false; bar.style.width = '0%'; st.className = 'status';
   try {
-    const r = await teamGames(S.compet, teamId, last, (f, txt) => { bar.style.width = (100 * f) + '%'; if (txt) st.textContent = txt; });
-    if (r.none) { st.textContent = 'Este equipo todavía no tiene partidos terminados esta temporada.'; return; }
-    const out = r.list;
-    if (!out.length) { st.textContent = 'No se ha podido descargar ningún partido.'; return; }
-    S.scout.list = out; S.scout.team = teamId; S.scout.last = last; S.cmpCache = {};
-    const t = out[0].g.teams[out[0].side];
-    st.textContent = t.name + ' (' + COMPS[S.compet].short + '): ' + out.length + ' partido' + (out.length > 1 ? 's' : '') + ' analizado' + (out.length > 1 ? 's' : '') + ' jugada a jugada.';
+    const part = (a, b, tag) => (f, txt) => { bar.style.width = (100 * (a + (b - a) * f)) + '%'; if (txt) st.textContent = (tag ? tag + ': ' : '') + txt; };
+    // Con la otra competición, «Últimos N» son los N más recientes entre las dos
+    const r = await teamGames(S.compet, teamId, last, part(0, mixId ? .5 : 1, mixId && COMPS[S.compet].short));
+    let out = r.list, extra = 0, lone = [];
+    if (mixId) {
+      const find = mixIndex(r.list), r2 = await teamGames(other, mixId, last, part(.5, 1, COMPS[other].short), mixRemap(find, mixId));
+      const mine = new Set(); r.list.forEach(({ g, side }) => g.players.forEach((p, pid) => { if (p.side === side) mine.add(pid); }));
+      r2.list.forEach(({ g, side }) => g.players.forEach((p, pid) => { if (p.side === side && !mine.has(pid) && !lone.includes(p.name)) lone.push(p.name); }));
+      extra = r2.list.length;
+      out = r.list.concat(r2.list).sort((a, b) => new Date(a.date) - new Date(b.date));
+      if (last !== 'all') out = out.slice(-Number(last));
+      extra = out.filter(x => x.g.comp === other).length;
+    }
+    if (!out.length) { st.textContent = r.none ? 'Este equipo todavía no tiene partidos terminados esta temporada.' : 'No se ha podido descargar ningún partido.'; return; }
+    out.mix = !!mixId && extra > 0 && extra < out.length;
+    S.scout.list = out; S.scout.team = teamId; S.scout.comp = S.compet; S.scout.last = last; S.cmpCache = {};
+    const main = out.find(x => x.g.comp === S.compet) || out[0], t = main.g.teams[main.side];
+    const n = out.length - extra;
+    st.textContent = t.name + (mixId ? `: ${n} partido${n === 1 ? '' : 's'} de la ${COMPS[S.compet].short} y ${extra} de la ${COMPS[other].short}` : ` (${COMPS[S.compet].short}): ${out.length} partido${out.length > 1 ? 's' : ''}`) + ' analizado' + (out.length > 1 ? 's' : '') + ' jugada a jugada.'
+      + (mixId && lone.length ? ` Solo aparecen en la ${COMPS[other].short}: ${lone.map(short).join(', ')}.` : '');
     render();
   } catch (e) {
     st.className = 'status err';
@@ -2122,6 +2205,11 @@ function vJugadas(g) {
 }
 
 // ---------- Vista: scouting ----------
+// Equipo analizado (con dos competiciones, el de la elegida), competición y etiqueta de cada partido
+const scoutComp = list => S.scout.comp || list[0].g.comp;
+function scoutTeam(list) { const x = list.find(y => y.g.comp === scoutComp(list)) || list[0]; return x.g.teams[x.side]; }
+const gLab = (x, list) => (list && list.mix && x.g.comp === 'bcl' ? 'BCL' : 'J') + x.round;
+const mixNote = list => { if (!list.mix) return ''; const n = list.filter(x => x.g.comp === 'bcl').length; return `${list.length - n} de la Liga Endesa y ${n} de la BCL`; };
 function scoutAgg(list, f) {
   const us = A.newBox(), them = A.newBox(); const raw = new Map(); const lin = new Map(); const possO = [], possD = [];
   for (const { g, side } of list) {
@@ -2138,7 +2226,7 @@ function scoutAgg(list, f) {
 function scoutNames(list) { const m = new Map(); list.forEach(({ g }) => g.players.forEach((p, pid) => m.set(pid, p))); return pid => short((m.get(pid) || { name: '?' }).name); }
 // Informe del rival: lo esencial para preparar el partido, en una página imprimible
 function sInforme(list) {
-  const t = list[0].g.teams[list[0].side], n = list.length, ab = esc(t.abbr);
+  const t = scoutTeam(list), n = list.length, ab = esc(t.abbr);
   const agg = scoutAgg(list), m = A.teamMetrics(agg.us, agg.them), o = A.teamMetrics(agg.them, agg.us);
   const PO = A.possessionProfile(agg.possO), PD = A.possessionProfile(agg.possD);
   const W = list.filter(x => x.g.final[x.side] > x.g.final[1 - x.side]).length;
@@ -2178,9 +2266,9 @@ function sInforme(list) {
   const shots = list.flatMap(({ g, side }) => shotList(g, e => e.side === side).map(e => Object.assign({}, e, { _g: g })));
   const qcols = [{ k: 'q', label: 'Cuarto', v: r => qLabel(r.q) }, { k: 'pf', label: 'A favor', num: true, f: r => nf(r.pf, 1) }, { k: 'pa', label: 'En contra', num: true, f: r => nf(r.pa, 1) }, { k: 'net', label: 'Net', num: true, f: r => sgc(r.net, 1) }];
   return `<section class="panel"><div class="sec-h"><h2>Informe: ${esc(t.name)}</h2><button class="btn ghost" data-print="1">🖨 Imprimir / PDF</button></div>
-      <p class="note" style="margin:0">${n} partido${n > 1 ? 's' : ''} analizado${n > 1 ? 's' : ''} jugada a jugada · ${esc(COMPS[list[0].g.comp].name)}</p></section>
+      <p class="note" style="margin:0">${n} partido${n > 1 ? 's' : ''} analizado${n > 1 ? 's' : ''} jugada a jugada · ${list.mix ? 'Liga Endesa + Basketball Champions League (' + mixNote(list) + ')' : esc(COMPS[list[0].g.comp].name)}</p></section>
     <section class="panel"><div class="sec-h"><h2>Claves del rival</h2></div><ul class="ins">${ins.map(i => `<li>${i}</li>`).join('')}</ul></section>
-    ${(() => { const rows = leagueRows(list[0].g.comp); return rows.some(r => r.id === S.scout.team) ? `<section class="panel"><div class="sec-h"><h2>Frente a la liga</h2><span class="note">Posición entre ${rows.length} equipos</span></div>${leagueVs(rows, S.scout.team)}</section>` : `<section class="panel"><p class="note" style="margin:0">Para ver su posición en la liga (ritmo, ataque, defensa…), abre la pestaña «Liga» y pulsa «Calcular».</p></section>`; })()}
+    ${(() => { const rows = leagueRows(scoutComp(list)); return rows.some(r => r.id === S.scout.team) ? `<section class="panel"><div class="sec-h"><h2>Frente a la liga</h2><span class="note">Posición entre ${rows.length} equipos</span></div>${leagueVs(rows, S.scout.team)}</section>` : `<section class="panel"><p class="note" style="margin:0">Para ver su posición en la liga (ritmo, ataque, defensa…), abre la pestaña «Liga» y pulsa «Calcular».</p></section>`; })()}
     <section class="panel"><div class="sec-h"><h2>Jugadores clave</h2><span class="note">Valores por partido · 10 minutos o más por partido</span></div>${tbl('sik', keyCols, ps, { sort: { k: 'mpg', d: -1 }, empty: 'Ningún jugador promedia 10 minutos.' })}</section>
     <div class="grid2"><section class="panel"><div class="sec-h"><h2>Por cuartos</h2><span class="note">Puntos por partido</span></div>${tbl('siq', qcols, qs)}</section>
       <section class="panel"><div class="sec-h"><h2>Cómo cierran</h2><span class="note">Quintetos con más minutos en los últimos 5 min</span></div>${closing.length ? `<ol class="ins">${closing.map(r => `<li>${esc(r.names)} <span class="faint">· ${mmss(r.sec)} · ${sg(r.pm)}</span></li>`).join('')}</ol>` : '<p class="empty">Sin datos de cierres.</p>'}</section></div>
@@ -2188,7 +2276,7 @@ function sInforme(list) {
       <div class="grid2">${courtSVG(shots, 0, { player: e => e._g.players.get(e.pid), label: e => 'vs ' + e._g.teams[1 - e.side].abbr })}${tbl('siz', zoneCols, zoneRows(shots))}</div></section>` : ''}`;
 }
 function sResumen(list) {
-  const t = list[0].g.teams[list[0].side];
+  const t = scoutTeam(list);
   const agg = scoutAgg(list);
   const m = A.teamMetrics(agg.us, agg.them), o = A.teamMetrics(agg.them, agg.us);
   const W = list.filter(x => x.g.final[x.side] > x.g.final[1 - x.side]).length;
@@ -2226,7 +2314,7 @@ function sQuintetos(list) {
 function sPosesiones(list) {
   const agg = scoutAgg(list);
   const PO = A.possessionProfile(agg.possO), PD = A.possessionProfile(agg.possD);
-  const t = list[0].g.teams[list[0].side];
+  const t = scoutTeam(list);
   return `<div class="grid2"><section class="panel"><div class="sec-h"><h2>En ataque</h2><span class="note">${PO.tot} posesiones</span></div>${profileKV(PO)}</section>
     <section class="panel"><div class="sec-h"><h2>En defensa (lo que conceden)</h2><span class="note">${PD.tot} posesiones rivales</span></div>${profileKV(PD)}</section></div>
     <section class="panel"><div class="sec-h"><h2>Eficiencia según cómo empieza la posesión</h2></div>${profileTable('spst', PO, PD, [esc(t.abbr), 'Rivales'])}</section>
@@ -2236,7 +2324,7 @@ function sCierres(list) {
   const nameOf = scoutNames(list);
   const cl = scoutAgg(list, x => x.clutch);
   const l5 = scoutAgg(list, x => x.q >= 4 && remIn(x) <= 300);
-  const t = list[0].g.teams[list[0].side];
+  const t = scoutTeam(list);
   const mc = A.teamMetrics(cl.us, cl.them);
   const inClutch = list.filter(({ g }) => g.events.some(e => e.clutch)).length;
   const pc = cl.players.filter(p => p.min > 0);
@@ -2260,9 +2348,9 @@ const EVO_TEAM = [['net', 'Net rating', v => sg(v, 1)], ['ortg', 'Rating ofensiv
 const EVO_PLAYER = [['pts', 'Puntos', v => nf(v, 0)], ['min', 'Minutos', v => mmss(v * 60)], ['pm', '+/-', v => sg(v)], ['pir', 'Valoración', v => nf(v, 0)],
   ['ts', 'TS%', v => pct(v, 0)], ['usg', 'USG%', v => pct(v, 0)], ['reb', 'Rebotes', v => nf(v, 0)], ['ast', 'Asistencias', v => nf(v, 0)]];
 function sEvolucion(list) {
-  const t = list[0].g.teams[list[0].side];
+  const t = scoutTeam(list);
   const games = list.map(x => { const tb = A.teamBoxes(x.g), m = A.teamMetrics(tb[x.side], tb[1 - x.side]), pf = x.g.final[x.side], pa = x.g.final[1 - x.side];
-    return { x, m: Object.assign({ pf, pa }, m), win: pf > pa, label: 'J' + x.round, rival: x.g.teams[1 - x.side].abbr, res: `${pf > pa ? 'G' : 'P'} ${pf}-${pa}` }; });
+    return { x, m: Object.assign({ pf, pa }, m), win: pf > pa, label: gLab(x, list), rival: x.g.teams[1 - x.side].abbr, res: `${pf > pa ? 'G' : 'P'} ${pf}-${pa}` }; });
   const tk = EVO_TEAM.find(e => e[0] === S.evoTeam) || EVO_TEAM[0];
   const players = scoutAgg(list).players.filter(p => p.min > 0).sort((a, b) => b.min - a.min);
   const pid = players.some(p => p.pid === S.evoPlayer) ? S.evoPlayer : (players[0] || {}).pid;
@@ -2392,7 +2480,7 @@ function sComparar(list) {
     const team = L[0].g.teams[L[0].side] || tm0;
     const games = L.map(x => { const q = advOf(x.g).find(r => r.pid === pid), pf = x.g.final[x.side], pa = x.g.final[1 - x.side];
       return { x, p: q && q.min > 0 ? q : null, rival: x.g.teams[1 - x.side].abbr, res: `${pf > pa ? 'G' : 'P'} ${pf}-${pa}`, win: pf > pa,
-        key: x.g.comp === 'bcl' ? new Date(x.date).toISOString().slice(0, 10) : 'J' + String(x.round).padStart(3, '0'), label: x.g.comp === 'bcl' ? new Date(x.date).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) : 'J' + x.round }; });
+        key: x.g.comp === 'bcl' || S.scout.list.mix ? new Date(x.date).toISOString().slice(0, 10) : 'J' + String(x.round).padStart(3, '0'), label: L.mix ? gLab(x, L) : x.g.comp === 'bcl' ? new Date(x.date).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) : 'J' + x.round }; });
     return { tid, tsel, psel, p, list: L, team, games };
   };
   const P = [side(0)]; P.push(side(1, P[0].p && P[0].p.pid));
@@ -2513,9 +2601,9 @@ function leagueVs(rows, teamId) {
     return `<div><b class="${good ? 'pos' : bad ? 'neg' : ''}">${x.rank}.º<small> de ${x.n}</small></b><span>${l}: ${f(me[k])} · liga ${f(x.avg)}${!dir && x.rank === 1 ? ' · el ' + top : ''}</span></div>`; }).join('')}</div>`;
 }
 function sLiga(list) {
-  const comp = list[0].g.comp, teamId = S.scout.team, rows = leagueRows(comp), at = store.get('league-at-' + comp, null);
+  const comp = scoutComp(list), teamId = S.scout.team, rows = leagueRows(comp), at = store.get('league-at-' + comp, null);
   const head = `<section class="panel"><div class="sec-h"><h2>Comparación con la liga</h2><button class="btn ghost" data-league="1" ${S.leagueBusy ? 'disabled' : ''}>${rows.length ? '↻ Actualizar con los últimos partidos' : 'Calcular'}</button></div>
-    <p class="note" style="margin:0">Todos los equipos se calculan igual, jugada a jugada, con los partidos terminados de la ${esc(COMPS[comp].name)}. La primera vez se descargan todos (puede tardar un poco); después solo los nuevos.</p>
+    <p class="note" style="margin:0">Todos los equipos se calculan igual, jugada a jugada, con los partidos terminados de la ${esc(COMPS[comp].name)}${list.mix ? ' (sin sumar la otra competición: cada liga tiene su clasificación)' : ''}. La primera vez se descargan todos (puede tardar un poco); después solo los nuevos.</p>
     <div class="progress" style="margin-top:8px" ${S.leagueBusy ? '' : 'hidden'}><i id="lg-prog"></i></div><div class="status" id="st-league" role="status">${rows.length ? `${Object.keys(leagueStore(comp)).length} partidos analizados${at ? ' · actualizado ' + new Date(at).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''}` : ''}</div></section>`;
   if (!rows.length) return head;
   const me = rows.find(r => r.id === teamId), f = favOf(comp);
@@ -2525,13 +2613,13 @@ function sLiga(list) {
     + `<section class="panel"><div class="sec-h"><h2>Clasificación avanzada</h2></div>${tbl('slg', cols, rows, { sort: { k: 'net', d: -1 } })}</section>`;
 }
 function sPartidos(list) {
-  const rows = list.map(({ g, side, round, date }) => { const tb = A.teamBoxes(g); const m = A.teamMetrics(tb[side], tb[1 - side]); return { id: g.id, round, date, rival: g.teams[1 - side].name, loc: side === 0 ? 'Casa' : 'Fuera', pf: g.final[side], pa: g.final[1 - side], ortg: m.ortg, drtg: m.drtg, net: m.net, pace: m.pace, efg: m.efg, tov: m.tovp, orb: m.orbp }; });
-  const cols = [{ k: 'round', label: 'J', num: true, f: r => r.round }, { k: 'rival', label: 'Rival', v: r => r.rival }, { k: 'loc', label: 'Pista', v: r => r.loc },
+  const rows = list.map(x => { const { g, side, round, date } = x, tb = A.teamBoxes(g); const m = A.teamMetrics(tb[side], tb[1 - side]); return { id: g.id, comp: g.comp, lab: gLab(x, list), t: new Date(date).getTime(), round, date, rival: g.teams[1 - side].name, loc: side === 0 ? 'Casa' : 'Fuera', pf: g.final[side], pa: g.final[1 - side], ortg: m.ortg, drtg: m.drtg, net: m.net, pace: m.pace, efg: m.efg, tov: m.tovp, orb: m.orbp }; });
+  const cols = [list.mix ? { k: 't', label: 'Partido', num: true, v: r => r.t, f: r => `${new Date(r.t).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })} · ${r.lab}` } : { k: 'round', label: 'J', num: true, f: r => r.round }, { k: 'rival', label: 'Rival', v: r => r.rival }, { k: 'loc', label: 'Pista', v: r => r.loc },
     { k: 'res', label: 'Resultado', num: true, v: r => r.pf - r.pa, f: r => `<span class="${r.pf > r.pa ? 'pos' : 'neg'}">${r.pf > r.pa ? 'G' : 'P'}</span> ${r.pf}-${r.pa}` },
     { k: 'ortg', label: 'ORtg', num: true, f: r => nf(r.ortg, 1) }, { k: 'drtg', label: 'DRtg', num: true, f: r => nf(r.drtg, 1) }, { k: 'net', label: 'Net', num: true, f: r => sgc(r.net, 1) },
     { k: 'pace', label: 'Ritmo', num: true, f: r => nf(r.pace, 1) }, { k: 'efg', label: 'eFG%', num: true, f: r => pct(r.efg) }, { k: 'tov', label: 'TOV%', num: true, f: r => pct(r.tov) }, { k: 'orb', label: 'ORB%', num: true, f: r => pct(r.orb) },
-    { k: 'open', label: '', f: r => `<button class="lnk" data-open="${r.id}">Analizar</button>`, t: r => r.id }];
-  return `<section class="panel">${tbl('sgm', cols, rows, { sort: { k: 'round', d: 1 } })}</section>`;
+    { k: 'open', label: '', f: r => `<button class="lnk" data-open="${r.id}" data-ocomp="${r.comp}">Analizar</button>`, t: r => r.id }];
+  return `<section class="panel">${tbl('sgm', cols, rows, { sort: { k: list.mix ? 't' : 'round', d: 1 } })}</section>`;
 }
 
 // ---------- Avisos en directo ----------
@@ -2761,7 +2849,7 @@ function applyTeamColors(view) {
   let cols = null;
   if (store.get('teamcolors', true)) {
     if (S.mode === 'match' && S.g) cols = S.g.teams;
-    else if (S.mode === 'scout' && S.scout.list.length) { const x = S.scout.list[0]; cols = [x.g.teams[x.side]]; }
+    else if (S.mode === 'scout' && S.scout.list.length) cols = [scoutTeam(S.scout.list)];
   }
   const key = cols ? JSON.stringify([document.documentElement.getAttribute('data-skin'), !!window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches, cols.map(t => [t.color, t.text])]) : '';
   if (key === S.palKey) return;
@@ -3617,9 +3705,9 @@ function render(silent) {
   } else {
     const list = S.scout.list;
     if (!list.length) { view.innerHTML = `<div class="panel empty">Elige un equipo y pulsa «Cargar partidos». Se analizarán jugada a jugada todos sus partidos terminados.</div>`; return; }
-    const t = list[0].g.teams[list[0].side];
+    const t = scoutTeam(list);
     const V = { informe: sInforme, resumen: sResumen, jugadores: sJugadores, quintetos: sQuintetos, posesiones: sPosesiones, cierres: sCierres, evolucion: sEvolucion, comparar: sComparar, liga: sLiga, partidos: sPartidos }[S.stab] || sResumen;
-    html = `<section class="panel"><div class="sec-h" style="margin:0"><h2><i class="sw t0"></i> ${esc(t.name)}</h2><span class="note">${list.length} partidos · jornadas ${list.map(x => x.round).join(', ')}</span></div></section>` + tabsBar(STABS, S.stab, 'data-stab') + `<div class="stack" id="tabpanel" role="tabpanel" aria-labelledby="tab-${S.stab}" style="margin-top:14px">${V(list)}</div>`;
+    html = `<section class="panel"><div class="sec-h" style="margin:0"><h2><i class="sw t0"></i> ${esc(t.name)}</h2><span class="note">${list.length} partidos · ${list.mix ? mixNote(list) : 'jornadas ' + list.map(x => x.round).join(', ')}</span></div></section>` + tabsBar(STABS, S.stab, 'data-stab') + `<div class="stack" id="tabpanel" role="tabpanel" aria-labelledby="tab-${S.stab}" style="margin-top:14px">${V(list)}</div>`;
   }
   applyTeamColors(view);
   // En el Supermanager, al actualizarse solo se cambia lo que cambia (sin redibujar fotos ni tablas: no parpadea)
@@ -3656,7 +3744,7 @@ document.addEventListener('click', async e => {
   else if (d.pkind) { S.pbpKind = d.pkind; S.pbpMax = 200; render(); }
   else if (d.pmore) { S.pbpMax += 400; render(); }
   else if (d.pbppend) { S.pbpPend = !S.pbpPend; render(); }
-  else if (d.open) { setMode('match'); loadMatch({ comp: S.compet, id: Number(d.open) }); }
+  else if (d.open) { setMode('match'); loadMatch({ comp: d.ocomp || S.compet, id: Number(d.open) }); }
   else if (d.skin != null && b.classList.contains('skin-opt')) { applySkin(d.skin); }
   else if (d.smopen) { setMode('sm'); }
   else if (d.smview) { S.smView = d.smview; S.smDelArm = false; render(); if (d.smview === 'temporada') smFill(); }
@@ -3706,7 +3794,7 @@ document.addEventListener('click', async e => {
   else if (d.shotq) { S.shotQ = d.shotq; render(); }
   else if (d.share) { shareBlock(d.share, b); }
   else if (d.print) { window.print(); }
-  else if (d.league) { if (!S.leagueBusy && S.scout.list.length) { updateLeague(S.scout.list[0].g.comp); render(); } }
+  else if (d.league) { if (!S.leagueBusy && S.scout.list.length) { updateLeague(scoutComp(S.scout.list)); render(); } }
   else if (d.evoteam) { S.evoTeam = d.evoteam; render(); }
   else if (d.evostat) { S.evoStat = d.evostat; render(); }
   else if (d.cmpstat) { S.cmpStat = d.cmpstat; render(); }
@@ -3750,6 +3838,8 @@ document.addEventListener('change', e => {
   else if (t.id === 'sel-smt') { S.smT = t.value; const l = $('#sm-plist'); if (l) { const c = smCfg(); l.innerHTML = smPoolList(c.teams[c.cur], smRn()); } }
   else if (t.id === 'in-dly' && dlyComp()) setDelay(dlyComp(), Number(t.value));
   else if (t.id === 'sel-evop') { S.evoPlayer = Number(t.value); render(); }
+  else if (t.id === 'sel-team') mixPick();
+  else if (t.id === 'sel-mix') { const pairs = store.get('mix-pairs', {}) || {}; pairs[S.compet + '-' + $('#sel-team').value] = t.value ? Number(t.value) : ''; store.set('mix-pairs', pairs); store.set('mix-on', !!t.value); }
   else if (/^sel-cmp[tp][01]$/.test(t.id)) { const C = S.cmp || (S.cmp = {}), i = t.id.slice(-1); if (t.id[7] === 't') { C['t' + i] = Number(t.value); C['p' + i] = null; } else C['p' + i] = Number(t.value); render(); }
   else if (t.id === 'sel-cara') { S.caraA = Number(t.value); render(); }
   else if (t.id === 'sel-shotp') { S.shotPlayer = t.value; render(); }
